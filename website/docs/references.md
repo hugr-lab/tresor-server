@@ -48,6 +48,8 @@ azure: {identity: managed}
   are read. Otherwise an administrator could make the service read any secret its identity can reach.
 - Vault and secret names are compared without case, as Key Vault has them.
 - The service's identity needs *Key Vault Secrets User* on each vault, or on the secrets it may read.
+- The same allowlist admits the keys an [unwrap](backup-keys.md#in-azure-key-vault) may use,
+  `mint+unwrap://azkv/<vault>/<key>` (the prefixes applied to the key's name); those need *Key Vault Crypto User*.
 
 ## Kubernetes Secrets
 

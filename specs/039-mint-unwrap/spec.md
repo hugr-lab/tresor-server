@@ -61,7 +61,47 @@ versions that may serve it (below). Two kinds:
   The versions that serve a secret are those whose public key is one of its certificates' - matched by the public
   keys (getKey / GetPublicKey / getPublicKey / transit read), never "the latest"; an Azure Key Vault Certificate
   object gives its versions' certificates directly. The key is imported into the KMS with its own tools,
-  non-exportable. Phase 1 parses these references and refuses them at write ("not served by this version").
+  non-exportable. Phase 1 parses these references and refuses them at write ("not served by this version");
+  phase 2 serves Azure Key Vault's ([below](#phase-2-azure-key-vault)), the others are still refused.
+
+#### Phase 2: Azure Key Vault
+
+- **The reference**: `mint+unwrap://azkv/<vault>/<key>` - no version: all the key's versions. A version segment is
+  refused at write ("a key, all its versions: no version in the reference"). The scheme is a configured source of
+  kind `azkv` (the built-in `material.azkv`, or a named one: `mint+unwrap://<name>/<vault>/<key>`); its parse, its
+  allowlist (vaults, and the name prefixes applied to the key's name) and its credential are the `ref+azkv` ones
+  (`internal/material/azurekeyvault`, `keys.go`), checked at write and again at every use. `material.KeySource` is
+  the source side (`ParseKey`, `KeyVersions`, `Decrypt`), so phases 3-5 plug in the same way.
+- **The versions**: `GET /keys/{name}/versions` (paged), then `GET /keys/{name}/{version}` for each enabled one
+  (within its dates): RSA or RSA-HSM, `key_ops` with `unwrapKey` or `decrypt` - its public key (n, e). They are
+  cached per (vault, key) for 5 minutes; a certificate of the secret no cached version holds reads them again at
+  once (a version imported since) - concurrent readers share one read. A version serves only when its public key
+  is one of the secret's certificates' (the allow-list of versions, tresor specs/048).
+- **At write**: the versions are read now (never the cache): every certificate an enabled version's public key,
+  else `422 invalid_secret` naming the certificate's thumbprint; a vault that does not answer `503
+  service_unavailable` (the write fails closed); a vault that refuses the service, or no such key, `422` naming
+  its status.
+- **The mint**: the certificate chosen by `context.thumbprint` (any case) among the secret's - or its one
+  certificate; none for several, or an unknown one, the one `422` before the vault is called; its version by the
+  public key (a miss reads again; still none: `500`); the version's rate bucket (`kms`, the reference, the version
+  id); then `POST /keys/{name}/{version}/unwrapkey` (or `/decrypt` for a version allowed only that) with
+  `RSA-OAEP-256` and the input reversed; the result checked as the PLAINTEXTKEYBLOB by phase 1's validator
+  (`unwrap.UnwrapWith`). The vault's `400` is the one `422 invalid_input`; `401`/`403` (its permission, a disabled
+  version, a credential refused) `403 mint_refused`, audited `refused`, the reason logged; `404` `500
+  service_error`; `429`, `5xx` or no answer within 15 s (two short retries; a `Retry-After` over 2 s is not waited
+  for) `503 service_unavailable` with the vault's `Retry-After`.
+- **Certificates in Key Vault**: a Certificate object's backing key has its name; the reference to that key works
+  as any, its versions the certificate's.
+- **The references check** (`tresor-server refs`, the console's): a key outside the source or its allowlist; with
+  `-resolve`, a certificate no enabled version holds, or a vault that refuses or does not answer.
+- **The role**: Key Vault Crypto User (`Microsoft.KeyVault/vaults/keys/read`, `…/keys/unwrap/action`,
+  `…/keys/decrypt/action`); no rotation policy on such a key (docs: backup-keys.md, "In Azure Key Vault").
+- **Tests**: a fake Key Vault over HTTPS (`internal/material/azurekeyvault/kvtest`: the challenge, the versions
+  paged, a version's JWK, unwrapKey and decrypt with RSA-OAEP-256), reached by the azkeys client as the service
+  builds it - the mint by each thumbprint, the reversed bytes sent, a one-certificate secret, a version imported
+  after the cache, a version disabled, the vault's 403/401/400/404/429/500 and no answer, the write refusals
+  (a certificate no version holds, outside the allowlist, a versioned reference, the vault down). Live:
+  `scripts/dev/akv_unwrap_live.sh up|check|down` (the samples' two certificates as two versions, then a rotation).
 
 #### The console
 
@@ -170,5 +210,7 @@ specs/048. A revoked grant then takes effect within `cache_ttl`.
 
 1. The sealed key (versions) and its command, the console's import, the mint, public params, operations in material,
    `capabilities.mint`, the rate limit, the cache_ttl, the audit, the docs.
-2. Azure Key Vault. 3. AWS KMS. 4. GCP Cloud KMS. 5. OpenBao / Vault Transit (verified live first). Each with a live
-   check: two certificates, an old and a new backup both read; the KMS's rotation leaves the old readable.
+2. Azure Key Vault - **done** ([above](#phase-2-azure-key-vault)); its live check is
+   `scripts/dev/akv_unwrap_live.sh`. 3. AWS KMS. 4. GCP Cloud KMS. 5. OpenBao / Vault Transit (verified live
+   first). Each with a live check: two certificates, an old and a new backup both read; the KMS's rotation leaves
+   the old readable.

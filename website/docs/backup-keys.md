@@ -7,7 +7,8 @@ title: SQL Server backup keys
 A SQL Server backup written `WITH ENCRYPTION`, or a backup of a TDE database, is read by mssql (the DuckDB
 extension) with the certificate's private key. With this service the **private key never leaves it**: mssql
 sends the backup's wrapped content key (at most 512 bytes), the service unwraps it with the certificate's RSA key
-it holds sealed, and answers the 44-byte `PLAINTEXTKEYBLOB` - the key of that one backup. Every unwrap needs `use`
+it holds sealed - or has [Azure Key Vault](#in-azure-key-vault) unwrap it, the key never leaving the vault - and
+answers the 44-byte `PLAINTEXTKEYBLOB`: the key of that one backup. Every unwrap needs `use`
 on the secret, is rate-limited and audited (spec 039; the protocol's side is tresor's spec 048, `capabilities.mint`).
 
 ```
@@ -76,6 +77,77 @@ in front of the service and **logs request bodies** would capture both: exclude 
 body logging there, or import on the host with `tresor-server unwrap-key import`.
 :::
 
+## In Azure Key Vault
+
+The key may instead stay in **Azure Key Vault**, where it never leaves the vault: the service calls the vault's
+`unwrapKey` (RSA-OAEP-256) for each mint, with its own identity, and reads nothing but the key's public parts.
+
+```sql
+CREATE PERSISTENT SECRET restore_sales IN corp (
+  TYPE mssql_backup_key,
+  SCOPE 'mssql_backup://backups/sales',
+  unwrap 'mint+unwrap://azkv/corp-vault/sql-backup',   -- the key, every version of it: no version here
+  certificates ['MIIDazCCAlOgAwIBAgI…', 'MIIEbjCCAtagAwIBAgI…'],
+  thumbprints ['9C82C6069FDE173E437E9EDD304DC6F4111246EF', '0F77E08D6880342520D92875966594232846F9B6']
+);
+```
+
+- **The reference** is `mint+unwrap://azkv/<vault>/<key>` - the key **with no version**: the secret's
+  certificates choose the versions that serve it. A reference with a version (`…/<key>/<32 hex>`) is refused at the
+  write ("a key, all its versions: no version in the reference").
+- **Where it may point**: the vault and the key name are checked against the same source as
+  [`ref+azkv://`](references.md#key-vault-the-allowlist) - `material.azkv.allow` (the vaults, and the name
+  prefixes, applied to the key's name), the same `azure.identity`. A [named source](references.md#named-sources)
+  of kind `azkv` serves `mint+unwrap://<its name>/<vault>/<key>` with its own credential. Outside the allowlist:
+  refused at the write, and never called at a mint.
+- **The versions.** The service lists the key's versions and reads each enabled one's public key (an RSA or
+  RSA-HSM key allowed `unwrapKey` or `decrypt`); a version serves the secret only when its public key is one of the
+  secret's certificates' - never "the latest". The list is kept for 5 minutes, and read again at once when a
+  certificate has no version in it (a version imported since).
+- **At the write**, the vault is read: every certificate must be an enabled version's public key, or the write is
+  `422 invalid_secret` naming the certificate by its thumbprint. A vault that does not answer is `503
+  service_unavailable` - the write fails closed; one that refuses the service is `422`, naming the vault's status.
+
+### Importing the key
+
+Import the certificate's private key into Key Vault with its own tools, **not exportable**, allowed `unwrapKey` (and
+`decrypt`):
+
+```sh
+# a PEM (PKCS#8 or PKCS#1, from the PVK or PFX with your own tools), or a BYOK file from an HSM
+az keyvault key import --vault-name corp-vault -n sql-backup --pem-file backup.key.pem --ops unwrapKey decrypt
+az keyvault key import --vault-name corp-vault -n sql-backup --byok-file backup.byok --ops unwrapKey decrypt
+
+# or the PFX as a Key Vault certificate: its backing key, of the same name, is the key to reference
+az keyvault certificate import --vault-name corp-vault -n sql-backup -f backup.pfx --password "$(cat pw)"
+```
+
+- A **Key Vault certificate** has a backing key of the same name; `mint+unwrap://azkv/corp-vault/sql-backup` is
+  that key, its versions the certificate's versions. Import it with a policy whose key is not exportable
+  (`exportable: false`); the certificate's secret (the PFX) is then not readable either.
+- The `.pem` is the key in the clear for as long as it is on disk: make it on a trusted host, import it, delete it.
+- **The service's identity** needs the role **Key Vault Crypto User**, on the key (or the vault) - its data actions
+  `Microsoft.KeyVault/vaults/keys/read` (list the versions, read their public keys) and
+  `Microsoft.KeyVault/vaults/keys/unwrap/action` (and `…/keys/decrypt/action`, for a version allowed `decrypt`
+  only). A custom role with exactly these is enough. It needs no access to secrets or certificates.
+- **No rotation policy** on such a key: Key Vault's rotation makes new key material no certificate holds - a
+  version that would serve no secret. Rotation is SQL Server's: [below](#rotation).
+
+### The mint's answers
+
+As a sealed key's, with the vault's own: the certificate is chosen by the thumbprint before the vault is called (an
+unknown thumbprint, no thumbprint for several certificates, a wrong size are refused at once); then one `unwrapKey`
+of that version, whose answer is checked as a `PLAINTEXTKEYBLOB` exactly as a sealed key's.
+
+| The vault | The mint |
+| --- | --- |
+| `400` - the input does not decrypt with the version | the one `422 invalid_input` |
+| `401` / `403` - it refuses the service (its role, a disabled version) | `403 mint_refused`, audited `refused`; the reason (status and code) in the log |
+| `404` - the key or the version is gone | `500 service_error` (an operator's) |
+| `429`, `5xx`, no answer in 15 s | `503 service_unavailable`, with the vault's `Retry-After` when it gave one |
+
+The rate limit's second bucket is the version's (`vault/key/version`), every caller's mints together.
+
 ## The secret: `mssql_backup_key`
 
 An administrator writes the secret that mssql reads, naming the key and the certificates it may unwrap with:
@@ -91,10 +163,11 @@ CREATE PERSISTENT SECRET restore_sales IN corp (
 GRANT … -- use, to the narrow role that restores backups
 ```
 
-- `unwrap` - `mint+unwrap://key/<name>`: an **operation**, served by a mint only. The material names it in
-  `operations` and never carries it in `params` (nor in `redact_keys`); tresor shows it as `computed`. A KMS's
-  reference (`mint+unwrap://azkv/…`, `aws/…`, `gcp/…`, `vault/…`) is refused by this version ("not served by this
-  version"). Writing back the client's `computed` marker is refused.
+- `unwrap` - `mint+unwrap://key/<name>`, or `mint+unwrap://azkv/<vault>/<key>` ([in Key Vault](#in-azure-key-vault)):
+  an **operation**, served by a mint only. The material names it in `operations` and never carries it in `params`
+  (nor in `redact_keys`); tresor shows it as `computed`. Another KMS's reference (`mint+unwrap://aws/…`, `gcp/…`,
+  `vault/…`) is refused by this version ("not served by this version"). Writing back the client's `computed`
+  marker is refused.
 - `certificates` (`VARCHAR[]` of base64 DER) - or one `certificate` - is the **allow-list**: only the key's versions
   whose certificate is one of them serve the secret. At the write each must be a version of the key.
 - `thumbprints` (`VARCHAR[]`, upper-case hex) - or one `thumbprint` - in the same order as the certificates; each
@@ -126,7 +199,9 @@ GRANT … -- use, to the narrow role that restores backups
 5. **One error.** Whatever does not compute - base64, the size, an unknown thumbprint, the decryption, the blob's
    shape - is the same `422 invalid_input` with one fixed detail; the step is in the service's log only, never a
    byte. A key that does not open, a key gone, or the thumbprint of one of the secret's own certificates whose
-   version was deleted is `500 service_error` (an operator's to look at).
+   version was deleted is `500 service_error` (an operator's to look at). A key in Key Vault adds the vault's
+   answers: `403 mint_refused` when it refuses the service, `503` when it does not answer
+   ([its table](#the-mints-answers)).
 6. **The answer.** `200 {"value": "<base64 PLAINTEXTKEYBLOB>", "cache_ttl": 300}` - `Cache-Control: no-store`.
    tresor keeps the value in memory for at most [`mint.cache_ttl`](configuration.md#mint-public_params) (5 minutes
    by default; `0`: none), for the same caller, secret version, input and context; a revoked grant takes effect
@@ -136,7 +211,7 @@ GRANT … -- use, to the narrow role that restores backups
 
 Each mint is an event of kind `mint`: the secret, the caller (`principal`, and `actor` under a grant), `param`,
 `thumbprint` (the version used), `input` (`sha256:<hex>` of the input), `context`, and the `outcome` - `ok`,
-`invalid_input`, `rate_limited`, `denied`. Never the input or the value. The thumbprints show which certificates
+`invalid_input`, `rate_limited`, `denied`, `refused` (Key Vault refused the service). Never the input or the value. The thumbprints show which certificates
 are still read; `tresor.mint.operations` counts the mints by outcome.
 
 ## Rotation
@@ -149,6 +224,11 @@ the old ones still need the old key. So:
 3. Once no backup you keep needs the old certificate - the mints' audit, by thumbprint, shows which are still read
    - remove it from the secret and `delete-version` it.
 
+In Key Vault the same: import the new certificate's key as **a new version of the same key** (`az keyvault key
+import` under the same name, or the new PFX as a new version of the certificate), add the certificate to the secret
+- its version is read at the write - and disable or delete the old version in the vault once no backup needs it.
+Never a rotation policy on the key: it makes versions no certificate holds.
+
 A different scope or team may as well get a secret, and a key, of its own.
 
 ## Security
@@ -157,7 +237,8 @@ A different scope or team may as well get a secret, and a key, of its own.
   backups only. The rate limit and the audit bound and record it.
 - OAEP only - PKCS#1 v1.5 is never tried (a Bleichenbacher oracle); one error for every failure, nothing decrypted
   echoed.
-- The private key never leaves the service; its password is never stored. The sealed key is the KEK's like every
+- The private key never leaves the service - or Key Vault, where the service only calls `unwrapKey`; its password
+  is never stored. The sealed key is the KEK's like every
   value at rest ([Encryption](encryption.md)); a backup of the store holds it sealed.
 - Admins manage, roles use: only an administrator imports a key or writes a secret that names one; the key itself
   is granted to no one.
