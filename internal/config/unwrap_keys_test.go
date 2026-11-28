@@ -7,7 +7,8 @@ import (
 )
 
 // the keys an unwrap may use (spec 039): allow[].keys of an azkv source, prefixes of a key's name; another kind's
-// source has none; "key" names no source (the sealed key's); the service's own keys listed, never an unwrap's
+// source has none; "key" names no source (the key record's, mint+unwrap://key/); the service's own keys listed, never
+// an unwrap's
 func TestUnwrapKeys(t *testing.T) {
 	base := strings.Replace(good, "state: {kind: memory}", "state: {kind: sqlite, path: /data/t.db}", 1) +
 		"keys: {kind: azurekeyvault, key: 'https://corp-kv.vault.azure.net/keys/tresor-kek'}\n" +

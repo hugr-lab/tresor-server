@@ -35,36 +35,16 @@ if [ "$replicas" -gt 1 ]; then
 	export TRESOR_SERVER_CMD="$proxy -n $replicas -config \"\$TRESOR_TEST_SERVER_CONFIG\" $bin"
 fi
 export TRESOR_SERVER_CONFIG="$root/testdata/keycloak/server.yaml"
-# computed parameters (spec 039, tresor specs/048): tresor's mint.test, on a store that outlives a process - the
-# unwrap key is imported by this service's own command before it starts (as an administrator would, never over the
-# protocol), both test certificates of tresor's test/data/mint as two versions of one key
-if [ "$kind" != memory ]; then
-	printf -v data '%q' "$tresor/test/data/mint"
-	cat >"$work/serve.sh" <<-EOF
-		#!/usr/bin/env bash
-		set -euo pipefail
-		if [ "\$TRESOR_STATE__KIND" = sqlite ] && [ ! -f "\$TRESOR_STATE__PATH" ]; then
-			# the host's commands open only a database that exists: the service makes it, on a port of its own
-			port="\$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')"
-			TRESOR_LISTEN="127.0.0.1:\$port" $bin -config "\$TRESOR_TEST_SERVER_CONFIG" >/dev/null 2>&1 &
-			first=\$!
-			for _ in \$(seq 100); do
-				curl -sf "http://127.0.0.1:\$port/.well-known/duckdb-secrets" >/dev/null && break
-				sleep 0.1
-			done
-			kill "\$first" && wait "\$first" || true
-		fi
-		for c in sample_enc_cert sample_tde_cert; do
-			$bin unwrap-key import -config "\$TRESOR_TEST_SERVER_CONFIG" -name conformance_backup \\
-				-certificate $data/\$c.cer -key $data/\$c.key.pem >/dev/null
-		done
-		exec $TRESOR_SERVER_CMD
-	EOF
-	chmod +x "$work/serve.sh"
-	printf -v serve '%q' "$work/serve.sh"
-	export TRESOR_SERVER_CMD="$serve"
-	export TRESOR_CONFORMANCE_MINT=1
-fi
+# computed parameters (spec 039, tresor specs/048, 050): tresor's mint.test and mint_v15.test, on every store.
+# test_keycloak.sh seeds the key first - a tresor_unwrap_key, conformance_backup_keys, the PEMs of its
+# test/data/mint (and v15) - with the ordinary PUT, then the secrets that reference it; nothing is imported before
+# the service starts. A tresor whose script does not seed it cannot test this service's mint: refused
+grep -q conformance_backup_keys "$tresor/scripts/ci/test_keycloak.sh" || {
+	echo "conformance: tresor's test_keycloak.sh seeds no conformance_backup_keys (a tresor before specs/050): move the pin" >&2
+	exit 1
+}
+export TRESOR_CONFORMANCE_MINT=1 TRESOR_CONFORMANCE_MINT_V15=1
+export TRESOR_CONFORMANCE_MINT_REF=mint+unwrap://key/conformance_backup_keys
 # the store from the environment, over the file's (spec 002: configuration from the environment)
 export TRESOR_STATE__KIND="$kind"
 export TRESOR_SERVER_WAIT="${TRESOR_SERVER_WAIT:-30}"

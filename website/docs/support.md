@@ -15,7 +15,7 @@ version of the same product is expected to work; it has not been run.
 
 | Part | Checked with |
 | --- | --- |
-| The protocol | tresor's conformance suite, tresor at `f6cbfd0` (main after its specs/048, not yet released; the community extensions serve v0.1.1: protocol version 1; DuckDB v2.0.0), on every state store, with its `generators.test` and `mint.test` (computed parameters; not on the memory store, which keeps no imported key) |
+| The protocol | tresor's conformance suite, tresor at `ced333f` (its spec-050 branch, not yet released; the community extensions serve v0.1.1: protocol version 1; DuckDB v2.0.0), on every state store, with its `generators.test`, `mint.test` and `mint_v15.test` (computed parameters) |
 | SQLite | `modernc.org/sqlite` (built in), one replica |
 | PostgreSQL | 17, two replicas behind a round-robin proxy |
 | SQL Server | 2022, two replicas |

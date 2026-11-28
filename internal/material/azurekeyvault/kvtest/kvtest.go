@@ -7,6 +7,7 @@ package kvtest
 import (
 	"context"
 	"crypto/rsa"
+	"crypto/sha1"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
@@ -39,6 +40,7 @@ type Vault struct {
 	ops      int
 	requests int
 	received [][]byte
+	algs     []string
 }
 
 // Version is one version of a key.
@@ -48,6 +50,7 @@ type Version struct {
 	Enabled            bool
 	Ops                []string
 	NotBefore, Expires *time.Time
+	Created            time.Time // each Add a second after the last: the newest is the last added
 }
 
 type failure struct {
@@ -79,7 +82,8 @@ func (v *Vault) Add(name string, key *rsa.PrivateKey, ops ...string) string {
 		n += len(list)
 	}
 	id := fmt.Sprintf("%032x", n+1)
-	v.keys[name] = append(v.keys[name], &Version{ID: id, Key: key, Enabled: true, Ops: ops})
+	v.keys[name] = append(v.keys[name], &Version{ID: id, Key: key, Enabled: true, Ops: ops,
+		Created: time.Unix(1_700_000_000+int64(n), 0)})
 	return id
 }
 
@@ -136,6 +140,13 @@ func (v *Vault) SetDates(name, id string, notBefore, expires *time.Time) {
 			ver.NotBefore, ver.Expires = notBefore, expires
 		}
 	}
+}
+
+// Algs are the algorithms unwrapKey and decrypt were asked, in order.
+func (v *Vault) Algs() []string {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return append([]string(nil), v.algs...)
 }
 
 // Received are the ciphertexts unwrapKey and decrypt were sent, in order.
@@ -250,7 +261,7 @@ func (v *Vault) serve(w http.ResponseWriter, r *http.Request) {
 
 // attributes are a version's, as Key Vault has them: its dates in Unix seconds.
 func attributes(ver *Version) map[string]any {
-	a := map[string]any{"enabled": ver.Enabled}
+	a := map[string]any{"enabled": ver.Enabled, "created": ver.Created.Unix()}
 	if ver.NotBefore != nil {
 		a["nbf"] = ver.NotBefore.Unix()
 	}
@@ -292,8 +303,8 @@ func (v *Vault) list(w http.ResponseWriter, r *http.Request, name string, versio
 	answer(w, http.StatusOK, body)
 }
 
-// decrypt is unwrapKey or decrypt: RSA-OAEP-256 only, a key allowed the operation, enabled - Key Vault's 400 for
-// a ciphertext that does not decrypt, its 403 for a disabled key or an operation not allowed.
+// decrypt is unwrapKey or decrypt: RSA-OAEP-256 or RSA-OAEP (SHA-1), a key allowed the operation, enabled - Key
+// Vault's 400 for a ciphertext that does not decrypt, its 403 for a disabled key or an operation not allowed.
 func (v *Vault) decrypt(w http.ResponseWriter, r *http.Request, name string, ver *Version, op string) {
 	var body struct {
 		Alg   string `json:"alg"`
@@ -303,7 +314,7 @@ func (v *Vault) decrypt(w http.ResponseWriter, r *http.Request, name string, ver
 		vaultError(w, http.StatusNotFound, "KeyNotFound")
 		return
 	}
-	if json.NewDecoder(r.Body).Decode(&body) != nil || body.Alg != "RSA-OAEP-256" {
+	if json.NewDecoder(r.Body).Decode(&body) != nil || (body.Alg != "RSA-OAEP-256" && body.Alg != "RSA-OAEP") {
 		vaultError(w, http.StatusBadRequest, "BadParameter")
 		return
 	}
@@ -329,7 +340,14 @@ func (v *Vault) decrypt(w http.ResponseWriter, r *http.Request, name string, ver
 		vaultError(w, http.StatusForbidden, "Forbidden")
 		return
 	}
-	out, err := rsa.DecryptOAEP(sha256.New(), nil, ver.Key, ct, nil)
+	hash := sha256.New()
+	if body.Alg == "RSA-OAEP" {
+		hash = sha1.New()
+	}
+	v.mu.Lock()
+	v.algs = append(v.algs, body.Alg)
+	v.mu.Unlock()
+	out, err := rsa.DecryptOAEP(hash, nil, ver.Key, ct, nil)
 	if err != nil {
 		vaultError(w, http.StatusBadRequest, "BadParameter")
 		return

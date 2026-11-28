@@ -26,7 +26,7 @@ export function SecretEditor({ mode }: { mode: 'create' | 'replace' }) {
     () => (existing ? api.get<Shape>(`/admin/v1/secrets/${seg(existing)}/shape?values=1`).then((r) => r.data) : Promise.resolve(undefined)),
     [api, existing],
   )
-  const d = secrets.data?.find((s) => s.name === existing)
+  const d = secrets.data?.find((s) => s.name === existing) ?? shape.data?.descriptor // a record never listed: by its name
   if (shape.error) return <ErrorState error={shape.error} onRetry={shape.reload} />
   if (existing && secrets.error) return <ErrorState error={secrets.error} onRetry={secrets.reload} />
   if (existing && (!shape.data || !secrets.data)) return <Skeleton />

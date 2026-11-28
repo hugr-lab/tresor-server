@@ -44,9 +44,6 @@ type Config struct {
 	Dynamic Dynamic `yaml:"dynamic"`
 	// Mint is for operations (spec 039; tresor specs/048): POST /v1/secrets/{name}/mint.
 	Mint Mint `yaml:"mint"`
-	// PublicParams are, by a secret's type, the params its descriptor shows (tresor specs/048 `public`): a type
-	// named here takes this list over the built-in one (mssql_backup_key's certificates and thumbprints).
-	PublicParams map[string][]string `yaml:"public_params"`
 	// Store is the reference server's encrypted file: kept only to refuse a config that still has it (an
 	// empty `store:` too: see load)
 	Store any `yaml:"store"`
@@ -184,43 +181,6 @@ func (m Mint) validate() error {
 	}
 	if m.CacheTTL != nil && (*m.CacheTTL < 0 || *m.CacheTTL > time.Hour) {
 		return errors.New("mint.cache_ttl is 0 (none) to 1h (unset: 5m)")
-	}
-	return nil
-}
-
-// builtinPublic are the public params by type (spec 039): what a consumer chooses by with no material fetched.
-var builtinPublic = map[string][]string{
-	"mssql_backup_key": {"certificates", "thumbprints", "certificate", "thumbprint"},
-}
-
-// PublicParamsOf are a type's public params: the configuration's for the type, else the built-in ones.
-func (c *Config) PublicParamsOf(typ string) []string {
-	for t, params := range c.PublicParams {
-		if strings.EqualFold(t, typ) {
-			return params
-		}
-	}
-	return builtinPublic[strings.ToLower(typ)]
-}
-
-// neverServed are the types no descriptor shows: a service login (spec 023), a sealed key (spec 039).
-var neverServed = []string{"tresor_service_login", "tresor_unwrap_key"}
-
-func (c *Config) validatePublicParams() error {
-	for typ, params := range c.PublicParams {
-		if strings.TrimSpace(typ) == "" {
-			return errors.New("public_params: a type's name is empty")
-		}
-		if slices.ContainsFunc(neverServed, func(t string) bool { return strings.EqualFold(t, typ) }) {
-			return fmt.Errorf("public_params: %s is never served", typ)
-		}
-		seen := map[string]bool{}
-		for _, p := range params {
-			if strings.TrimSpace(p) == "" || seen[p] {
-				return fmt.Errorf("public_params.%s: a param's name is empty, or given twice", typ)
-			}
-			seen[p] = true
-		}
 	}
 	return nil
 }
@@ -486,7 +446,7 @@ var NamedSourceKinds = []string{"vault", "azkv", "aws", "gcp"}
 
 // ReservedSourceNames are the kinds' own names, now and to come: never a named source's, so a reference or a
 // password written to a kind's source never moves to another (spec 008).
-// "key" is the sealed key's (spec 039: mint+unwrap://key/<name>).
+// "key" is the key record's (spec 039: mint+unwrap://key/<name>).
 var ReservedSourceNames = []string{"azkv", "k8s", "vault", "aws", "gcp", "key"}
 
 // Source is a source with its connection resolved: a built-in section's (its name is its kind) or a named
@@ -939,9 +899,6 @@ func (c *Config) validate() error {
 		return err
 	}
 	if err := c.Mint.validate(); err != nil {
-		return err
-	}
-	if err := c.validatePublicParams(); err != nil {
 		return err
 	}
 	for _, h := range c.Dynamic.LoginHosts {

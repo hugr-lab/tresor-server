@@ -164,10 +164,11 @@ func (s *keySource) KeyVersions(ctx context.Context, ref material.KeyRef, how ma
 	return
 }
 
-func (s *keySource) Decrypt(ctx context.Context, ref material.KeyRef, version string, ciphertext []byte) (out []byte, err error) {
+func (s *keySource) Decrypt(ctx context.Context, ref material.KeyRef, version string, ciphertext []byte,
+	alg material.KeyAlg) (out []byte, err error) {
 	ctx, sp := span(ctx, "material.decrypt", attribute.String("tresor.scheme", s.Scheme()),
-		attribute.String("tresor.source.kind", s.Kind()))
-	out, err = s.keys.Decrypt(ctx, ref, version, ciphertext)
+		attribute.String("tresor.source.kind", s.Kind()), attribute.String("tresor.alg", string(alg)))
+	out, err = s.keys.Decrypt(ctx, ref, version, ciphertext, alg)
 	end(sp, err)
 	return
 }

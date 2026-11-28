@@ -25,6 +25,7 @@ import (
 	"github.com/hugr-lab/tresor-server/internal/policy"
 	"github.com/hugr-lab/tresor-server/internal/refscheck"
 	"github.com/hugr-lab/tresor-server/internal/state"
+	"github.com/hugr-lab/tresor-server/internal/unwrap"
 )
 
 // Console is what the console's routes need of the running service.
@@ -66,11 +67,6 @@ func (s *Server) consoleRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /admin/v1/grants", s.authed(s.admin(s.adminGrants)))
 	mux.HandleFunc("POST /admin/v1/refs-check", s.authed(s.admin(s.adminRefsCheck)))
 	mux.HandleFunc("GET /admin/v1/logins", s.authed(s.admin(s.adminLogins)))
-	// the sealed keys (spec 039): their import, versions and deletes
-	mux.HandleFunc("GET /admin/v1/unwrap-keys", s.authed(s.admin(s.adminUnwrapKeys)))
-	mux.HandleFunc("POST /admin/v1/unwrap-keys", s.authed(s.admin(s.adminImportUnwrapKey)))
-	mux.HandleFunc("DELETE /admin/v1/unwrap-keys/{name}", s.authed(s.admin(s.adminDeleteUnwrapKey)))
-	mux.HandleFunc("DELETE /admin/v1/unwrap-keys/{name}/versions/{version}", s.authed(s.admin(s.adminDeleteUnwrapKey)))
 }
 
 // admin lets administrators through, calling directly: never a server acting for one (a delegation grant).
@@ -279,9 +275,6 @@ func (s *Server) adminShape(w http.ResponseWriter, r *http.Request) {
 		o.kind = audit.KindReveal
 	}
 	sec, err := ns.Get(r.Context(), name)
-	if err == nil && isUnwrapKey(sec) { // its own screen (spec 039): never a secret's shape
-		err = state.ErrNotFound
-	}
 	if errors.Is(err, state.ErrNotFound) {
 		problem(w, http.StatusNotFound, "not_found", fmt.Sprintf("no %s %q", kind, name))
 		return
@@ -317,6 +310,8 @@ func (s *Server) adminShape(w http.ResponseWriter, r *http.Request) {
 		"params": params}
 	if kind == "secret" {
 		body["type"], body["provider"] = sec.Type, sec.Provider
+		// the descriptor too: a record never listed (a service login, a key record) is opened by its name
+		body["descriptor"] = descriptor(sec, s.policy.Verbs(callerOf(r), sec))
 	}
 	w.Header().Set("ETag", strconv.Quote(strconv.FormatInt(sec.Version, 10)))
 	writeJSON(w, http.StatusOK, body)
@@ -373,15 +368,6 @@ func (s *Server) adminParams(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := s.now()
-	// a key in a KMS (spec 039) is read before the compare-and-set, never while the store holds the write: the
-	// version If-Match names, its params as the edit makes them - the same at every retry that is not refused
-	var memo kmsChecks
-	if current, err := s.store.Get(r.Context(), r.PathValue("name")); err == nil && !isUnwrapKey(current) &&
-		strconv.Quote(strconv.FormatInt(current.Version, 10)) == ifMatch {
-		if params, err := merged(current.Params, body); err == nil {
-			memo = s.kmsPrecheck(r.Context(), params)
-		}
-	}
 	saved, ok := s.mutate(w, r, "update", func(current *state.Secret) (*state.Secret, error) {
 		if strconv.Quote(strconv.FormatInt(current.Version, 10)) != ifMatch {
 			return nil, errPrecondition
@@ -426,13 +412,19 @@ func (s *Server) adminParams(w http.ResponseWriter, r *http.Request) {
 			}
 			redact = loginRedacted(params, redact)
 		}
+		if isUnwrapKey(current) { // spec 039: its keys, each read and parsed; redacted, as a login's inputs
+			if err := s.checkKeyRecord(params); err != nil {
+				return nil, fmt.Errorf("%w: %v", errInvalid, err)
+			}
+			redact = withKeys(redact, []string{unwrap.ParamKeys})
+		}
 		redact, err = s.material.CheckWrite(current.Provider, claimsStoodIn(current.Type, params), redact)
 		if err != nil {
 			return nil, fmt.Errorf("%w: %v", errInvalid, err)
 		}
-		if redact, err = s.checkOperations(r.Context(), current.Type, params, redact, memo); err != nil { // spec 039
+		if redact, err = s.checkOperations(r.Context(), callerOf(r), current.Type, params, redact); err != nil { // spec 039
 			if errors.Is(err, errKeyUnavailable) {
-				return nil, err // 503: the key's source did not answer
+				return nil, err // 503: the key record could not be read
 			}
 			return nil, fmt.Errorf("%w: %v", errInvalid, err)
 		}

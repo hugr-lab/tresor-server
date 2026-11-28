@@ -27,7 +27,7 @@ func KMSKey(r *material.Resolver, ref Ref) (material.KeySource, material.KeyRef,
 	switch {
 	case !configured && slices.Contains(kmsKinds, ref.Scheme):
 		return nil, material.KeyRef{}, fmt.Errorf("names a key in a KMS (mint+unwrap://%s/…): not served by this "+
-			"version - a sealed key (mint+unwrap://key/<name>) or Azure Key Vault's (mint+unwrap://azkv/<vault>/<key>)", ref.Scheme)
+			"version - a key record (mint+unwrap://key/<name>), a reference source's value (mint+unwrap://ref+...) or Azure Key Vault's (mint+unwrap://azkv/<vault>/<key>)", ref.Scheme)
 	case !configured:
 		return nil, material.KeyRef{}, fmt.Errorf("names a key in %s: no source for %s is configured (material:)", ref.Scheme, ref.Scheme)
 	case !ok:
@@ -92,31 +92,15 @@ func KMSVersionFor(ctx context.Context, src material.KeySource, kref material.Ke
 	return v, ok, nil
 }
 
-// KMSKeyVersions are a KMS key's versions read now, for a write or a check (an administrator's): the vault as it is
+// KMSKeyVersions are a KMS key's versions read now, for the references check (an administrator's): the vault as it is
 // (a version disabled a minute ago).
 func KMSKeyVersions(ctx context.Context, src material.KeySource, kref material.KeyRef) ([]material.KeyVersion, error) {
 	return src.KeyVersions(ctx, kref, material.KeyNow)
 }
 
-// CheckKMSCertificates checks a secret whose param unwraps with a KMS key against its versions: as CheckSecret,
-// each certificate an enabled version's public key, within its dates.
+// CheckKMSCertificates checks a secret whose param unwraps with a KMS key against its versions, for the references
+// check: as CheckSecretBy, each certificate an enabled version's public key, within its dates.
 func CheckKMSCertificates(params map[string]json.RawMessage, kref material.KeyRef, versions []material.KeyVersion) error {
 	return CheckSecretBy(params, func(c []byte) bool { _, ok := kmsVersionOf(versions, c); return ok },
 		kref.String()+" (an enabled version, RSA, allowed unwrapKey or decrypt, within its dates)")
-}
-
-// CheckKMSSecret checks, at a write, a secret whose param unwraps with a KMS key, its versions read now. A source
-// that does not answer is its error (material.ErrKey*): the write fails closed.
-func CheckKMSSecret(ctx context.Context, src material.KeySource, kref material.KeyRef, params map[string]json.RawMessage) error {
-	certs, err := CertificatesOf(params)
-	if err != nil {
-		return err
-	}
-	var versions []material.KeyVersion
-	if len(certs) > 0 {
-		if versions, err = KMSKeyVersions(ctx, src, kref); err != nil {
-			return err
-		}
-	}
-	return CheckKMSCertificates(params, kref, versions)
 }

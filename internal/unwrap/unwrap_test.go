@@ -3,6 +3,8 @@ package unwrap
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
@@ -13,9 +15,11 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"math/big"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -25,37 +29,45 @@ import (
 	"github.com/hugr-lab/tresor-server/internal/state/memory"
 )
 
-// mssql's public, test-only vectors (mssql-extension spec 087, R8): 12 synthetic, 5 from its SQL Server samples
+// mssql's public, test-only vectors (mssql-extension spec 087, R8; tresor specs/050): 12 synthetic and 5 from its
+// SQL Server 2025 samples (OAEP), 10 from SQL Server 2019 and 2022 (PKCS#1 v1.5, in v15/)
 const mintData = "../../testdata/mint"
 
 type vector struct {
 	Name        string `json:"name"`
 	Bits        int    `json:"modulus_bits"`
 	Certificate string `json:"certificate_der"`
-	PEM         string `json:"private_key_pem"`
-	PVK         string `json:"private_key_pvk"`
-	Password    string `json:"pvk_password_file"`
 	Thumbprint  string `json:"thumbprint"`
 	Wrapped     string `json:"wrapped_hex_as_in_backup"`
 	Blob        string `json:"plaintextkeyblob_hex"`
 	dir         string
 }
 
-func (v vector) file(t *testing.T, name string) []byte {
+func readFile(t *testing.T, path string) []byte {
 	t.Helper()
-	data, err := os.ReadFile(filepath.Join(v.dir, filepath.Base(name)))
+	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return data
 }
 
-// password is a password file's content, its one trailing newline dropped (as the command reads it)
-func (v vector) password(t *testing.T) []byte {
-	return bytes.TrimSuffix(v.file(t, v.Password), []byte("\n"))
+func (v vector) file(t *testing.T, name string) []byte {
+	t.Helper()
+	return readFile(t, filepath.Join(v.dir, filepath.Base(name)))
 }
 
-func (v vector) hex(t *testing.T, s string) []byte {
+// key is the vector's private key: its certificate's name, .key.pem for .cer
+func (v vector) key(t *testing.T) *rsa.PrivateKey {
+	t.Helper()
+	keys, err := ParseKeys(string(v.file(t, strings.TrimSuffix(filepath.Base(v.Certificate), ".cer")+".key.pem")))
+	if err != nil || len(keys) != 1 {
+		t.Fatalf("%s: the key: %v", v.Name, err)
+	}
+	return keys[0]
+}
+
+func unhex(t *testing.T, s string) []byte {
 	t.Helper()
 	b, err := hex.DecodeString(s)
 	if err != nil {
@@ -71,12 +83,8 @@ func vectors(t *testing.T) []vector {
 		{filepath.Join(mintData, "synthetic", "vectors.json"), filepath.Join(mintData, "synthetic")},
 		{filepath.Join(mintData, "vectors.json"), filepath.Join(mintData, "samples")},
 	} {
-		data, err := os.ReadFile(set.file)
-		if err != nil {
-			t.Fatal(err)
-		}
 		var vs []vector
-		if err := json.Unmarshal(data, &vs); err != nil {
+		if err := json.Unmarshal(readFile(t, set.file), &vs); err != nil {
 			t.Fatal(err)
 		}
 		for i := range vs {
@@ -90,130 +98,118 @@ func vectors(t *testing.T) []vector {
 	return out
 }
 
-// every vector: the PVK opens with its password (the PEM too), the thumbprint is the certificate's, and the blob
-// as the backup stores it unwraps to the PLAINTEXTKEYBLOB expected
-func TestVectors(t *testing.T) {
-	keys := map[string]*Key{}
-	for _, v := range vectors(t) {
-		k := keys[v.Certificate]
-		if k == nil {
-			var err error
-			if k, err = Import(v.file(t, v.Certificate), v.file(t, v.PVK), v.password(t)); err != nil {
-				t.Fatalf("%s: the PVK: %v", v.Name, err)
-			}
-			keys[v.Certificate] = k
-			if v.PEM != "" {
-				p, err := Import(v.file(t, v.Certificate), v.file(t, v.PEM), nil)
-				if err != nil || !p.Private.Equal(k.Private) {
-					t.Fatalf("%s: the PEM: %v", v.Name, err)
-				}
-			}
-		}
-		if k.Thumbprint != v.Thumbprint || k.Bits != v.Bits {
-			t.Fatalf("%s: thumbprint %s, bits %d", v.Name, k.Thumbprint, k.Bits)
-		}
-		blob, err := Unwrap(k.Private, v.hex(t, v.Wrapped))
-		if err != nil || !bytes.Equal(blob, v.hex(t, v.Blob)) {
-			t.Fatalf("%s: unwrapped %x, %v", v.Name, blob, err)
-		}
-	}
+// v15Vector is one of the 2019/2022 vectors: <ver>__<set>__backup_key|tde_dek.{wrapped,plaintextkeyblob}.bin, under
+// <ver>__enc_cert (a backup key) or <ver>__tde_cert (a DEK)
+type v15Vector struct {
+	name, cert, keyPEM string
+	wrapped, blob      []byte
 }
 
-// the import's refusals: a wrong password, a missing one, a key that is not the certificate's, a small key, a
-// key that is not RSA, a container that is none
-func TestImportRefusals(t *testing.T) {
-	syn := vector{dir: filepath.Join(mintData, "synthetic")}
-	cert2048, pvk2048 := syn.file(t, "rsa2048.cer"), syn.file(t, "rsa2048.pvk")
-	password := bytes.TrimSuffix(syn.file(t, "pvk_password"), []byte("\n"))
-	if _, err := Import(cert2048, pvk2048, []byte("wrong")); !errors.Is(err, ErrPassword) {
-		t.Fatalf("a wrong password: %v", err)
-	}
-	if _, err := Import(cert2048, pvk2048, nil); !errors.Is(err, ErrNoPassword) {
-		t.Fatalf("no password: %v", err)
-	}
-	if _, err := Import(syn.file(t, "rsa3072.cer"), pvk2048, password); !errors.Is(err, ErrNotTheCerts) {
-		t.Fatalf("another certificate: %v", err)
-	}
-	if _, err := Import(cert2048, []byte("neither"), nil); err == nil {
-		t.Fatal("a file that is no key")
-	}
-	if _, err := Import([]byte("no certificate"), pvk2048, password); err == nil {
-		t.Fatal("a file that is no certificate")
-	}
-	// the certificate as PEM is read too
-	if _, err := Import(syn.file(t, "rsa2048.cert.pem"), pvk2048, password); err != nil {
-		t.Fatalf("a PEM certificate: %v", err)
-	}
-	small, err := rsa.GenerateKey(rand.Reader, 1024)
+func v15Vectors(t *testing.T) []v15Vector {
+	t.Helper()
+	dir := filepath.Join(mintData, "v15")
+	files, err := filepath.Glob(filepath.Join(dir, "*.wrapped.bin"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	smallCert, smallKey := selfSigned(t, small)
-	if _, err := Import(smallCert, smallKey, nil); err == nil || !strings.Contains(err.Error(), "1024 bits") {
-		t.Fatalf("a 1024-bit key: %v", err)
+	var out []v15Vector
+	for _, f := range files {
+		name := strings.TrimSuffix(filepath.Base(f), ".wrapped.bin")
+		ver, _, _ := strings.Cut(name, "__")
+		cert := ver + "__enc_cert"
+		if strings.HasSuffix(name, "__tde_dek") {
+			cert = ver + "__tde_cert"
+		}
+		out = append(out, v15Vector{name: name, cert: filepath.Join(dir, cert+".cer"), keyPEM: filepath.Join(dir, cert+".key.pem"),
+			wrapped: readFile(t, f), blob: readFile(t, filepath.Join(dir, name+".plaintextkeyblob.bin"))})
 	}
-	// an unencrypted PVK opens with no password
-	plain := unencryptedPVK(t, syn.file(t, "rsa2048.key.pem"))
-	if k, err := Import(cert2048, plain, nil); err != nil || k.Bits != 2048 {
-		t.Fatalf("an unencrypted PVK: %v", err)
+	if len(out) != 10 {
+		t.Fatalf("%d v1.5 vectors, 10 expected", len(out))
+	}
+	return out
+}
+
+// every OAEP vector: the key (PEM) is its certificate's, and the blob as the backup stores it unwraps to the
+// PLAINTEXTKEYBLOB expected - with both steps, OAEP only; never with PKCS#1 v1.5 only
+func TestVectors(t *testing.T) {
+	for _, v := range vectors(t) {
+		k := v.key(t)
+		cert := v.file(t, v.Certificate)
+		if Thumbprint(cert) != v.Thumbprint || k.N.BitLen() != v.Bits || KeyFor([]*rsa.PrivateKey{k}, cert) != k {
+			t.Fatalf("%s: thumbprint %s, bits %d", v.Name, Thumbprint(cert), k.N.BitLen())
+		}
+		for _, p := range []Padding{PaddingAny, PaddingOAEP} {
+			blob, used, err := Unwrap(k, unhex(t, v.Wrapped), p)
+			if err != nil || used != PaddingOAEP || !bytes.Equal(blob, unhex(t, v.Blob)) {
+				t.Fatalf("%s (%d): unwrapped %x, %v", v.Name, p, blob, err)
+			}
+		}
+		if blob, _, err := Unwrap(k, unhex(t, v.Wrapped), PaddingPKCS1v15); !errors.Is(err, ErrInput) || blob != nil {
+			t.Fatalf("%s: v1.5 only: %v", v.Name, err)
+		}
 	}
 }
 
-// a PFX with a SHA-1 MAC (openssl -legacy, made from the synthetic rsa2048) opens with its password; the sample's
-// (BACKUP CERTIFICATE … FORMAT = 'PFX', a SHA-256 MAC) opens too
-func TestPFX(t *testing.T) {
-	syn := vector{dir: filepath.Join(mintData, "synthetic")}
-	synPassword := bytes.TrimSuffix(syn.file(t, "pvk_password"), []byte("\n"))
-	if k, err := Import(syn.file(t, "rsa2048.cer"), syn.file(t, "rsa2048.pfx"), synPassword); err != nil || k.Bits != 2048 {
-		t.Fatalf("a PFX: %v", err)
-	}
-	if _, err := Import(syn.file(t, "rsa2048.cer"), syn.file(t, "rsa2048.pfx"), []byte("wrong")); !errors.Is(err, ErrPassword) {
-		t.Fatalf("a PFX with a wrong password: %v", err)
-	}
-	s := vector{dir: filepath.Join(mintData, "samples")}
-	password := bytes.TrimSuffix(s.file(t, "pvk_password"), []byte("\n"))
-	k, err := Import(s.file(t, "sample_enc_cert.cer"), s.file(t, "sample_enc_cert_rc2.pfx"), password)
-	if err != nil {
-		t.Fatalf("SQL Server 2025's PFX: %v", err)
-	}
-	if k.Thumbprint != "9C82C6069FDE173E437E9EDD304DC6F4111246EF" {
-		t.Fatalf("the PFX's key: %s", k.Thumbprint)
-	}
-	if _, err := Import(s.file(t, "sample_enc_cert.cer"), s.file(t, "sample_enc_cert_rc2.pfx"), []byte("wrong")); !errors.Is(err, ErrPassword) {
-		t.Fatalf("the PFX with a wrong password: %v", err)
+// every 2019/2022 vector (PKCS#1 v1.5): the key is its certificate's, the PLAINTEXTKEYBLOB 44 bytes; it unwraps
+// after OAEP fails, and with v1.5 only - never with OAEP only
+func TestV15Vectors(t *testing.T) {
+	for _, v := range v15Vectors(t) {
+		keys, err := ParseKeys(string(readFile(t, v.keyPEM)))
+		if err != nil || len(keys) != 1 || KeyFor(keys, readFile(t, v.cert)) == nil {
+			t.Fatalf("%s: the key: %v", v.name, err)
+		}
+		if len(v.blob) != blobSize {
+			t.Fatalf("%s: a %d-byte PLAINTEXTKEYBLOB", v.name, len(v.blob))
+		}
+		for _, p := range []Padding{PaddingAny, PaddingPKCS1v15} {
+			blob, used, err := Unwrap(keys[0], v.wrapped, p)
+			if err != nil || used != PaddingPKCS1v15 || !bytes.Equal(blob, v.blob) {
+				t.Fatalf("%s (%d): unwrapped %x, %v", v.name, p, blob, err)
+			}
+		}
+		if blob, _, err := Unwrap(keys[0], v.wrapped, PaddingOAEP); !errors.Is(err, ErrInput) || blob != nil {
+			t.Fatalf("%s: OAEP only: %v", v.name, err)
+		}
+		// implicit rejection: a tampered ciphertext is the one error, whatever the padding
+		tampered := bytes.Clone(v.wrapped)
+		tampered[len(tampered)/2] ^= 0x40
+		for _, p := range []Padding{PaddingAny, PaddingPKCS1v15} {
+			if out, _, err := Unwrap(keys[0], tampered, p); !errors.Is(err, ErrInput) || out != nil {
+				t.Fatalf("%s: tampered: %x %v", v.name, out, err)
+			}
+		}
 	}
 }
 
-// every failure is the one error: a tampered byte, a wrong size, nothing, a PKCS#1 v1.5 ciphertext of a valid
-// blob, OAEP of a blob with a bad header, the blob not reversed
+func reversed(b []byte) []byte {
+	out := bytes.Clone(b)
+	slices.Reverse(out)
+	return out
+}
+
+// every failure is the one error: a tampered byte, a wrong size, nothing, OAEP or v1.5 of a blob with a bad header
+// or of a short blob (v1.5's decoy is 44 bytes: a shorter message is no blob), the blob not reversed
 func TestUnwrapOneError(t *testing.T) {
 	v := vectors(t)[2] // rsa2048, AES-256
-	k, err := Import(v.file(t, v.Certificate), v.file(t, v.PVK), v.password(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	wrapped, blob := v.hex(t, v.Wrapped), v.hex(t, v.Blob)
-	reversed := func(b []byte) []byte {
-		out := make([]byte, len(b))
-		for i, c := range b {
-			out[len(b)-1-i] = c
-		}
-		return out
-	}
+	k := v.key(t)
+	wrapped, blob := unhex(t, v.Wrapped), unhex(t, v.Blob)
 	tampered := bytes.Clone(wrapped)
 	tampered[100] ^= 1
-	v15, err := rsa.EncryptPKCS1v15(rand.Reader, &k.Private.PublicKey, blob)
-	if err != nil {
-		t.Fatal(err)
-	}
 	badHeader := bytes.Clone(blob)
 	badHeader[0] = 0x07
 	badLength := bytes.Clone(blob)
 	badLength[8] = 16 // AES-256 with 16 bytes
-	notPadded := bytes.Clone(v.hex(t, vectors(t)[0].Blob))
+	notPadded := bytes.Clone(unhex(t, vectors(t)[0].Blob))
 	notPadded[43] = 1 // AES-128: bytes after its key are zero
 	oaep := func(b []byte) []byte {
-		ct, err := rsa.EncryptOAEP(sha256.New(), rand.Reader, &k.Private.PublicKey, b, nil)
+		ct, err := rsa.EncryptOAEP(sha256.New(), rand.Reader, &k.PublicKey, b, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return reversed(ct)
+	}
+	v15 := func(b []byte) []byte {
+		ct, err := rsa.EncryptPKCS1v15(rand.Reader, &k.PublicKey, b)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -221,28 +217,139 @@ func TestUnwrapOneError(t *testing.T) {
 	}
 	for name, input := range map[string][]byte{
 		"tampered": tampered, "short": wrapped[:255], "long": append(bytes.Clone(wrapped), 0), "empty": nil,
-		"too large": make([]byte, 513), "PKCS#1 v1.5": reversed(v15), "a bad header": oaep(badHeader),
-		"a bad length": oaep(badLength), "not zero-padded": oaep(notPadded), "not reversed": reversed(wrapped),
-		"a short blob": oaep(blob[:28]),
+		"too large": make([]byte, 513), "a bad header": oaep(badHeader), "a bad length": oaep(badLength),
+		"not zero-padded": oaep(notPadded), "not reversed": reversed(wrapped), "a short blob": oaep(blob[:28]),
+		"v1.5, a bad header": v15(badHeader), "v1.5, a short blob": v15(blob[:28]), "v1.5, not padded": v15(notPadded),
+		"v1.5, random": reversed(bytes.Repeat([]byte{0x5a}, 256)),
 	} {
-		out, err := Unwrap(k.Private, input)
-		if !errors.Is(err, ErrInput) || out != nil {
-			t.Fatalf("%s: %x, %v", name, out, err)
+		for _, p := range []Padding{PaddingAny, PaddingOAEP, PaddingPKCS1v15} {
+			out, _, err := Unwrap(k, input, p)
+			if !errors.Is(err, ErrInput) || out != nil {
+				t.Fatalf("%s (%d): %x, %v", name, p, out, err)
+			}
 		}
 	}
-	if out, err := Unwrap(k.Private, oaep(blob)); err != nil || !bytes.Equal(out, blob) {
-		t.Fatalf("the blob, wrapped here: %v", err)
+	if out, _, err := Unwrap(k, oaep(blob), PaddingAny); err != nil || !bytes.Equal(out, blob) {
+		t.Fatalf("the blob, OAEP here: %v", err)
+	}
+	if out, _, err := Unwrap(k, v15(blob), PaddingAny); err != nil || !bytes.Equal(out, blob) {
+		t.Fatalf("the blob, v1.5 here: %v", err)
+	}
+	for text, want := range map[string]Padding{"oaep-sha256": PaddingOAEP, "pkcs1v15": PaddingPKCS1v15} {
+		if p, ok := ParsePadding(text); !ok || p != want {
+			t.Fatalf("%s: %d", text, p)
+		}
+	}
+	for _, text := range []string{"", "OAEP-SHA256", "oaep", "pkcs1", "rsa1_5"} {
+		if _, ok := ParsePadding(text); ok {
+			t.Fatalf("%q: a padding", text)
+		}
 	}
 }
 
-// references: a sealed key's name; a key in a source, its scheme and the rest (the source's to parse); a KMS this
-// version does not serve refused when no source of its name unwraps; anything else malformed
-func TestParseRef(t *testing.T) {
-	if ref, err := ParseRef("mint+unwrap://key/backup-2026"); err != nil || ref != (Ref{Sealed: "backup-2026"}) {
-		t.Fatalf("a sealed key: %+v %v", ref, err)
+// an older certificate's 1024-bit key unwraps, both paddings (a backup is already wrapped under it)
+func Test1024(t *testing.T) {
+	small, err := rsa.GenerateKey(rand.Reader, 1024)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if ref, err := ParseRef("mint+unwrap://azkv/corp-vault/backup"); err != nil || ref != (Ref{Scheme: "azkv", Where: "corp-vault/backup"}) {
-		t.Fatalf("a key in Key Vault: %+v %v", ref, err)
+	_, keyPEM := selfSigned(t, small)
+	keys, err := ParseKeys(string(keyPEM))
+	if err != nil || keys[0].N.BitLen() != 1024 {
+		t.Fatalf("a 1024-bit key: %v", err)
+	}
+	blob := append([]byte{0x08, 0x02, 0, 0, 0x10, 0x66, 0, 0, 32, 0, 0, 0}, bytes.Repeat([]byte{7}, 32)...)
+	oaep, err := rsa.EncryptOAEP(sha256.New(), rand.Reader, &small.PublicKey, blob, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v15, err := rsa.EncryptPKCS1v15(rand.Reader, &small.PublicKey, blob)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ct := range [][]byte{oaep, v15} {
+		if got, _, err := Unwrap(keys[0], reversed(ct), PaddingAny); err != nil || !bytes.Equal(got, blob) {
+			t.Fatalf("a 1024-bit key's unwrap: %v", err)
+		}
+	}
+}
+
+// a value's keys: PEM (PKCS#8, PKCS#1, several blocks), base64 DER (PKCS#8, PKCS#1); refused, by what and never
+// a value: encrypted, a certificate, not RSA, too small or large, neither PEM nor base64
+func TestParseKeys(t *testing.T) {
+	syn := vector{dir: filepath.Join(mintData, "synthetic")}
+	k2048 := string(syn.file(t, "rsa2048.key.pem"))
+	k3072 := string(syn.file(t, "rsa3072.key.pem"))
+	block, _ := pem.Decode([]byte(k2048))
+	priv, err := x509.ParsePKCS8PrivateKey(block.Bytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pkcs1 := x509.MarshalPKCS1PrivateKey(priv.(*rsa.PrivateKey))
+	for name, text := range map[string]string{
+		"PKCS#8 PEM":       k2048,
+		"PKCS#1 PEM":       string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: pkcs1})),
+		"PKCS#8 DER":       base64.StdEncoding.EncodeToString(block.Bytes),
+		"PKCS#1 DER":       base64.StdEncoding.EncodeToString(pkcs1),
+		"DER, line broken": strings.Join(chunks(base64.StdEncoding.EncodeToString(block.Bytes), 64), "\n"),
+	} {
+		keys, err := ParseKeys(text)
+		if err != nil || len(keys) != 1 || keys[0].N.BitLen() != 2048 {
+			t.Fatalf("%s: %v", name, err)
+		}
+	}
+	if keys, err := ParseKeys(k2048 + "\n" + k3072); err != nil || len(keys) != 2 || keys[1].N.BitLen() != 3072 {
+		t.Fatalf("two blocks: %v", err)
+	}
+	ec, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	ecDER, _ := x509.MarshalPKCS8PrivateKey(ec)
+	encrypted := "-----BEGIN ENCRYPTED PRIVATE KEY-----\nMIIB\n-----END ENCRYPTED PRIVATE KEY-----\n"
+	legacy := "-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,00\n\nMIIB\n-----END RSA PRIVATE KEY-----\n"
+	bounds := vector{dir: filepath.Join(mintData, "bounds")}
+	for name, c := range map[string]struct{ text, says string }{
+		"encrypted":         {encrypted, "encrypted"},
+		"encrypted, legacy": {legacy, "encrypted"},
+		"a certificate":     {string(syn.file(t, "rsa2048.cert.pem")), `"CERTIFICATE"`},
+		"not RSA":           {string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: ecDER})), "not RSA"},
+		"512 bits":          {string(bounds.file(t, "rsa512.key.pem")), "512 bits"},
+		"4160 bits":         {string(bounds.file(t, "rsa4160.key.pem")), "4160 bits"},
+		"text":              {"a password", "neither a PEM nor base64"},
+		"empty":             {"", "neither"},
+		"base64 of nothing": {"aGVsbG8=", "does not parse"},
+		"a PEM then junk":   {k2048 + "\njunk", "does not decode"},
+	} {
+		_, err := ParseKeys(c.text)
+		if err == nil || !strings.Contains(err.Error(), c.says) {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if strings.Contains(err.Error(), "MII") {
+			t.Fatalf("%s: the error names a value: %v", name, err)
+		}
+	}
+}
+
+func chunks(s string, n int) []string {
+	var out []string
+	for len(s) > n {
+		out, s = append(out, s[:n]), s[n:]
+	}
+	return append(out, s)
+}
+
+// references: a key record's name, a reference source's value, a key in a source (its scheme and the rest: the
+// source's to parse); a KMS this version does not serve refused when no source of its name unwraps; anything else
+// malformed
+func TestParseRef(t *testing.T) {
+	for text, want := range map[string]Ref{
+		"mint+unwrap://key/backup-2026":                       {Record: "backup-2026"},
+		"mint+unwrap://ref+azkv://corp-vault/sql-backup-key":  {Material: "ref+azkv://corp-vault/sql-backup-key"},
+		"mint+unwrap://ref+vault://secret/sql/backup#key_pem": {Material: "ref+vault://secret/sql/backup#key_pem"},
+		"mint+unwrap://azkv/corp-vault/backup":                {Scheme: "azkv", Where: "corp-vault/backup"},
+	} {
+		ref, err := ParseRef(text)
+		if err != nil || ref != want || ref.String() != text || ref.Held() != (want.Scheme == "") {
+			t.Fatalf("%s: %+v %v", text, ref, err)
+		}
 	}
 	for _, text := range []string{"mint+unwrap://aws/arn:aws:kms:x", "mint+unwrap://gcp/projects/p", "mint+unwrap://vault/transit/k"} {
 		ref, err := ParseRef(text)
@@ -267,149 +374,159 @@ func TestParseRef(t *testing.T) {
 	}
 }
 
-// a record with two versions: added, listed (never a key), read, a certificate twice refused, a version deleted,
-// the last refused; a secret's certificates checked against them
-func TestRecord(t *testing.T) {
+// source is a reference source of test values: ref+test://<name>; down fails every read (an outage)
+type source struct {
+	values map[string]string
+	reads  int
+	down   bool
+}
+
+func (*source) Scheme() string { return "test" }
+func (*source) Kind() string   { return "test" }
+func (s *source) Parse(text string) (material.Ref, error) {
+	if strings.HasPrefix(text, "outside/") {
+		return material.Ref{}, errors.New("outside the allowlist")
+	}
+	return material.Ref{Scheme: "test", Vault: "v", Name: text}, nil
+}
+func (s *source) Resolve(_ context.Context, ref material.Ref) (string, string, error) {
+	s.reads++
+	if s.down {
+		return "", "", errors.New("the source does not answer")
+	}
+	v, ok := s.values[ref.Name]
+	if !ok {
+		return "", "", errors.New("no such value")
+	}
+	return v, "1", nil
+}
+
+func list(values ...string) json.RawMessage {
+	raw, _ := json.Marshal(map[string]any{"type": "VARCHAR[]", "value": values})
+	return raw
+}
+
+// a key record's keys, inline and by reference; a reference source's value; a parse kept a minute by the value's
+// hash (a changed value parsed again); the record refused when none, not a key record; a source down is
+// unavailable, outside its allowlist or a value that does not parse invalid
+func TestReader(t *testing.T) {
 	ctx := context.Background()
 	st := memory.New()
 	syn := vector{dir: filepath.Join(mintData, "synthetic")}
-	password := bytes.TrimSuffix(syn.file(t, "pvk_password"), []byte("\n"))
-	k2048, err := Import(syn.file(t, "rsa2048.cer"), syn.file(t, "rsa2048.pvk"), password)
-	if err != nil {
-		t.Fatal(err)
-	}
-	k3072, err := Import(syn.file(t, "rsa3072.cer"), syn.file(t, "rsa3072.pvk"), password)
-	if err != nil {
-		t.Fatal(err)
-	}
-	now := time.Now()
-	if v, created, err := Add(ctx, st, "backup", k2048, "host:ops", now); err != nil || v != 1 || !created {
-		t.Fatalf("the first version: %d %v %v", v, created, err)
-	}
-	if v, created, err := Add(ctx, st, "backup", k3072, "host:ops", now); err != nil || v != 2 || created {
-		t.Fatalf("the second version: %d %v %v", v, created, err)
-	}
-	if _, _, err := Add(ctx, st, "backup", k2048, "host:ops", now); !errors.Is(err, ErrExists) {
-		t.Fatalf("a certificate twice: %v", err)
-	}
-	put(t, st, "lake", "s3")
-	if _, _, err := Add(ctx, st, "lake", k2048, "host:ops", now); !errors.Is(err, ErrNotAKey) {
-		t.Fatalf("over a secret: %v", err)
-	}
-	records, err := List(ctx, st)
-	if err != nil || len(records) != 1 || len(records[0].Versions) != 2 || records[0].Versions[0].Version != 2 {
-		t.Fatalf("the list: %+v %v", records, err)
-	}
-	for _, v := range records[0].Versions {
-		if v.PrivateKey != nil {
-			t.Fatal("a listed version holds its key")
+	k2048, k3072 := string(syn.file(t, "rsa2048.key.pem")), string(syn.file(t, "rsa3072.key.pem"))
+	src := &source{values: map[string]string{"k3072": k3072, "bad": "not a key"}}
+	now := time.Unix(1000, 0)
+	r := &Reader{Store: st, Material: material.New(src), Cache: &ParseCache{}, Now: func() time.Time { return now }}
+	put := func(name, typ string, params map[string]json.RawMessage) {
+		t.Helper()
+		if _, err := st.Update(ctx, name, func(*state.Secret) (*state.Secret, error) {
+			return &state.Secret{Name: name, Type: typ, Version: 1, Params: params}, nil
+		}); err != nil {
+			t.Fatal(err)
 		}
 	}
-	sec, versions, err := Read(ctx, st, "backup")
-	if err != nil || len(versions) != 2 || sec.RedactKeys[0] != ParamVersions {
-		t.Fatalf("read: %v", err)
+	put("backup", Type, map[string]json.RawMessage{ParamKeys: list(k2048, "ref+test://k3072")})
+	put("other", "mssql_backup_key", map[string]json.RawMessage{ParamKeys: list(k2048)})
+	keys, err := r.Keys(ctx, Ref{Record: "backup"})
+	if err != nil || len(keys) != 2 || keys[1].N.BitLen() != 3072 || src.reads != 1 {
+		t.Fatalf("the record's keys: %d %v (%d reads)", len(keys), err, src.reads)
 	}
-	for _, v := range versions {
-		if _, err := v.Open(); err != nil {
-			t.Fatalf("version %d: %v", v.Version, err)
-		}
+	if again, err := r.Keys(ctx, Ref{Record: "backup"}); err != nil || again[0] != keys[0] || src.reads != 2 {
+		t.Fatalf("read again (the value each time), the parse kept: %v", err)
 	}
-
-	b64 := func(k *Key) string { return base64.StdEncoding.EncodeToString(k.Certificate) }
-	list := func(items ...string) json.RawMessage {
-		raw, _ := json.Marshal(map[string]any{"type": "LIST(VARCHAR)", "value": items})
-		return raw
+	now = now.Add(2 * time.Minute)
+	if again, _ := r.Keys(ctx, Ref{Record: "backup"}); again[0] == keys[0] {
+		t.Fatal("a parse kept past its minute")
 	}
-	str := func(s string) json.RawMessage { raw, _ := json.Marshal(s); return raw }
-	good := map[string]json.RawMessage{"certificates": list(b64(k2048), b64(k3072)),
-		"thumbprints": list(strings.ToLower(k2048.Thumbprint), k3072.Thumbprint)}
-	if err := CheckSecret(good, versions, "backup"); err != nil {
-		t.Fatalf("both certificates: %v", err)
+	if keys, err := r.Keys(ctx, Ref{Material: "ref+test://k3072"}); err != nil || len(keys) != 1 {
+		t.Fatalf("a reference's value: %v", err)
 	}
-	if err := CheckSecret(map[string]json.RawMessage{"certificate": str(b64(k2048)), "thumbprint": str(k2048.Thumbprint)},
-		versions, "backup"); err != nil {
-		t.Fatalf("one certificate: %v", err)
-	}
-	k4096, err := Import(syn.file(t, "rsa4096.cer"), syn.file(t, "rsa4096.pvk"), password)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for name, params := range map[string]map[string]json.RawMessage{
-		"no certificate":         {},
-		"another certificate":    {"certificates": list(b64(k2048), b64(k4096))},
-		"thumbprints reordered":  {"certificates": list(b64(k2048), b64(k3072)), "thumbprints": list(k3072.Thumbprint, k2048.Thumbprint)},
-		"a thumbprint too few":   {"certificates": list(b64(k2048), b64(k3072)), "thumbprints": list(k2048.Thumbprint)},
-		"another's thumbprint":   {"certificate": str(b64(k2048)), "thumbprint": str(k3072.Thumbprint)},
-		"a certificate not b64":  {"certificate": str("%%%")},
-		"a number":               {"certificate": json.RawMessage(`{"type":"INTEGER","value":1}`)},
-		"a list of not text":     {"certificates": json.RawMessage(`{"type":"LIST(VARCHAR)","value":[1]}`)},
-		"a certificate unparsed": {"certificate": str(base64.StdEncoding.EncodeToString([]byte("x")))},
+	for name, c := range map[string]struct {
+		ref  Ref
+		want error
+		says string
+	}{
+		"no record":          {Ref{Record: "none"}, ErrKeyInvalid, `no tresor_unwrap_key "none"`},
+		"not a record":       {Ref{Record: "other"}, ErrKeyInvalid, "is no tresor_unwrap_key"},
+		"a value not a key":  {Ref{Material: "ref+test://bad"}, ErrKeyInvalid, "neither a PEM"},
+		"outside":            {Ref{Material: "ref+test://outside/x"}, ErrKeyInvalid, "outside the allowlist"},
+		"no source":          {Ref{Material: "ref+vault://kv/x#y"}, ErrKeyInvalid, "no source"},
+		"no value (or down)": {Ref{Material: "ref+test://none"}, ErrKeyUnavailable, "no such value"},
 	} {
-		if err := CheckSecret(params, versions, "backup"); err == nil {
-			t.Fatalf("%s: accepted", name)
+		_, err := r.Keys(ctx, c.ref)
+		if !errors.Is(err, c.want) || !strings.Contains(err.Error(), c.says) {
+			t.Fatalf("%s: %v", name, err)
 		}
 	}
-	if m := Matching(versions, [][]byte{k2048.Certificate}); len(m) != 1 || m[0].Version != 1 {
-		t.Fatalf("matching: %+v", m)
+	src.down = true
+	if _, err := r.Keys(ctx, Ref{Record: "backup"}); !errors.Is(err, ErrKeyUnavailable) || !strings.Contains(err.Error(), "key 2") {
+		t.Fatalf("a record's source down: %v", err)
 	}
-
-	if err := DeleteVersion(ctx, st, "backup", 9, now); !errors.Is(err, state.ErrNotFound) {
-		t.Fatalf("no such version: %v", err)
+	src.down = false
+	// a write's check: the shape, every key read and parsed, by its place
+	for name, c := range map[string]struct {
+		params map[string]json.RawMessage
+		want   error
+		says   string
+	}{
+		"no keys":       {map[string]json.RawMessage{}, ErrKeyInvalid, `holds its keys in "keys"`},
+		"another param": {map[string]json.RawMessage{ParamKeys: list(k2048), "password": json.RawMessage(`"x"`)}, ErrKeyInvalid, `not "password"`},
+		"an empty list": {map[string]json.RawMessage{ParamKeys: list()}, ErrKeyInvalid, "holds no key"},
+		"not a key":     {map[string]json.RawMessage{ParamKeys: list(k2048, "not a key")}, ErrKeyInvalid, "key 2 is neither"},
+		"a ref outside": {map[string]json.RawMessage{ParamKeys: list("ref+test://outside/k")}, ErrKeyInvalid, "does not admit"},
+		"an operation":  {map[string]json.RawMessage{ParamKeys: list("mint+unwrap://key/backup")}, ErrKeyInvalid, "never another reference"},
+		"a number":      {map[string]json.RawMessage{ParamKeys: json.RawMessage(`{"type":"INTEGER","value":1}`)}, ErrKeyInvalid, "not VARCHAR"},
+	} {
+		err := r.CheckRecord(c.params)
+		if !errors.Is(err, c.want) || !strings.Contains(err.Error(), c.says) {
+			t.Fatalf("%s: %v", name, err)
+		}
 	}
-	if err := DeleteVersion(ctx, st, "backup", 1, now); err != nil {
-		t.Fatal(err)
+	if err := r.CheckRecord(map[string]json.RawMessage{ParamKeys: json.RawMessage(fmt.Sprintf("%q", k2048))}); err != nil {
+		t.Fatalf("one key, a VARCHAR: %v", err)
 	}
-	if err := DeleteVersion(ctx, st, "backup", 2, now); !errors.Is(err, ErrLastVersion) {
-		t.Fatalf("the last version: %v", err)
+	// a reference is admitted at a write, not read: read (and checked) at the first mint, or by the references check
+	reads := src.reads
+	if err := r.CheckRecord(map[string]json.RawMessage{ParamKeys: list("ref+test://none")}); err != nil || src.reads != reads {
+		t.Fatalf("a reference at a write: %v (%d reads)", err, src.reads-reads)
 	}
-	// a version's number is never given again: the next is 3, though 1 is gone
-	if v, _, err := Add(ctx, st, "backup", k2048, "host:ops", now); err != nil || v != 3 {
-		t.Fatalf("after a delete: version %d, %v", v, err)
+	if err := r.ResolveRecord(ctx, map[string]json.RawMessage{ParamKeys: list("ref+test://none")}); !errors.Is(err, ErrKeyUnavailable) {
+		t.Fatalf("a reference resolved: %v", err)
 	}
-	if err := DeleteVersion(ctx, st, "backup", 3, now); err != nil {
-		t.Fatal(err)
-	}
-	if v, _, err := Add(ctx, st, "backup", k4096, "host:ops", now); err != nil || v != 4 {
-		t.Fatalf("after the newest's delete: version %d, %v", v, err)
-	}
-	if err := Delete(ctx, st, "lake"); !errors.Is(err, state.ErrNotFound) {
-		t.Fatalf("a secret is no sealed key: %v", err)
-	}
-	if err := Delete(ctx, st, "backup"); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := Read(ctx, st, "backup"); !errors.Is(err, state.ErrNotFound) {
-		t.Fatalf("deleted: %v", err)
-	}
-}
-
-// the secrets that unwrap with a key, and with which certificates
-func TestReferences(t *testing.T) {
-	ctx := context.Background()
-	st := memory.New()
-	if _, err := st.Update(ctx, "restore", func(*state.Secret) (*state.Secret, error) {
-		return &state.Secret{Name: "restore", Type: "mssql_backup_key", Version: 1, Params: map[string]json.RawMessage{
-			"unwrap": json.RawMessage(`"mint+unwrap://key/backup"`), "certificate": json.RawMessage(`"` +
-				base64.StdEncoding.EncodeToString([]byte("not parsed here")) + `"`)}}, nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-	put(t, st, "lake", "s3")
-	refs, err := References(ctx, st)
-	if err != nil || len(refs) != 1 || len(refs["backup"]) != 1 || refs["backup"][0].Secret != "restore" {
-		t.Fatalf("references: %+v %v", refs, err)
-	}
-	if names := SecretsOf(refs["backup"], nil); len(names) != 1 {
-		t.Fatalf("users: %v", names)
+	if err := r.ResolveRecord(ctx, map[string]json.RawMessage{ParamKeys: list("ref+test://bad")}); !errors.Is(err, ErrKeyInvalid) {
+		t.Fatalf("a reference resolved to no key: %v", err)
 	}
 }
 
-func put(t *testing.T, st state.Store, name, typ string) {
-	t.Helper()
-	if _, err := st.Update(context.Background(), name, func(*state.Secret) (*state.Secret, error) {
-		return &state.Secret{Name: name, Type: typ, Version: 1, Params: map[string]json.RawMessage{"k": json.RawMessage(`"v"`)}}, nil
-	}); err != nil {
+// a secret's certificates against a key's: each one served, the thumbprints in order
+func TestCheckSecretBy(t *testing.T) {
+	syn := vector{dir: filepath.Join(mintData, "synthetic")}
+	c2048, c3072 := syn.file(t, "rsa2048.cer"), syn.file(t, "rsa3072.cer")
+	keys, err := ParseKeys(string(syn.file(t, "rsa2048.key.pem")))
+	if err != nil {
 		t.Fatal(err)
+	}
+	held := func(c []byte) bool { return KeyFor(keys, c) != nil }
+	b64 := base64.StdEncoding.EncodeToString
+	params := func(certs []string, tps []string) map[string]json.RawMessage {
+		out := map[string]json.RawMessage{"certificates": list(certs...)}
+		if tps != nil {
+			out["thumbprints"] = list(tps...)
+		}
+		return out
+	}
+	if err := CheckSecretBy(params([]string{b64(c2048)}, []string{Thumbprint(c2048)}), held, "k"); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckSecretBy(params([]string{b64(c2048), b64(c3072)}, nil), held, "k"); err == nil ||
+		!strings.Contains(err.Error(), Thumbprint(c3072)+" matches no key of k") {
+		t.Fatalf("a certificate of another key: %v", err)
+	}
+	if err := CheckSecretBy(params([]string{b64(c2048)}, []string{Thumbprint(c3072)}), held, "k"); err == nil {
+		t.Fatal("a thumbprint not its certificate's")
+	}
+	if err := CheckSecretBy(map[string]json.RawMessage{}, held, "k"); err == nil {
+		t.Fatal("no certificate")
 	}
 }
 
@@ -427,47 +544,4 @@ func selfSigned(t *testing.T, priv *rsa.PrivateKey) ([]byte, []byte) {
 		t.Fatal(err)
 	}
 	return der, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: pkcs8})
-}
-
-// unencryptedPVK writes a PEM key as a PVK with no encryption
-func unencryptedPVK(t *testing.T, keyPEM []byte) []byte {
-	t.Helper()
-	block, _ := pem.Decode(keyPEM)
-	parsed, err := x509.ParsePKCS8PrivateKey(block.Bytes)
-	if err != nil {
-		t.Fatal(err)
-	}
-	priv := parsed.(*rsa.PrivateKey)
-	priv.Precompute()
-	bits := priv.N.BitLen()
-	le := func(v *big.Int, n int) []byte {
-		be := v.FillBytes(make([]byte, n))
-		out := make([]byte, n)
-		for i, c := range be {
-			out[n-1-i] = c
-		}
-		return out
-	}
-	u32 := func(v uint32) []byte { return []byte{byte(v), byte(v >> 8), byte(v >> 16), byte(v >> 24)} }
-	var blob bytes.Buffer
-	blob.Write([]byte{0x07, 0x02, 0, 0, 0x00, 0xA4, 0, 0})
-	blob.WriteString("RSA2")
-	blob.Write(u32(uint32(bits)))
-	blob.Write(u32(uint32(priv.E)))
-	blob.Write(le(priv.N, bits/8))
-	blob.Write(le(priv.Primes[0], bits/16))
-	blob.Write(le(priv.Primes[1], bits/16))
-	blob.Write(le(priv.Precomputed.Dp, bits/16))
-	blob.Write(le(priv.Precomputed.Dq, bits/16))
-	blob.Write(le(priv.Precomputed.Qinv, bits/16))
-	blob.Write(le(priv.D, bits/8))
-	var out bytes.Buffer
-	out.Write(u32(pvkMagic))
-	out.Write(u32(0))
-	out.Write(u32(1))
-	out.Write(u32(0)) // not encrypted
-	out.Write(u32(0)) // no salt
-	out.Write(u32(uint32(blob.Len())))
-	out.Write(blob.Bytes())
-	return out.Bytes()
 }

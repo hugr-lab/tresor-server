@@ -51,10 +51,13 @@ type Server struct {
 	store     state.Store
 	log       *slog.Logger
 	now       func() time.Time
-	direct    directCache // tokens minted for callers reading directly (specs/010)
-	mintLocks mintLocks   // one replica's renewals of a grant's token, per grant and audience
-	logins    loginCache  // what service logins got (spec 023), in this replica's memory
-	mintLimit mintLimiter // the mints' token buckets (spec 039), in this replica's memory
+	direct    directCache       // tokens minted for callers reading directly (specs/010)
+	mintLocks mintLocks         // one replica's renewals of a grant's token, per grant and audience
+	logins    loginCache        // what service logins got (spec 023), in this replica's memory
+	mintLimit mintLimiter       // the mints' token buckets (spec 039), in this replica's memory
+	keyParses unwrap.ParseCache // the keys the service reads, parsed (spec 039): a minute, in memory
+	// ekmAnswered is which version of an EKM key answered last, per key and thumbprint (spec 039, tresor specs/050)
+	ekmAnswered ekmMemory
 	// identities are dynamic.identities, made (spec 023): what a rule or a jwt_assertion login may use
 	identities map[string]login.Identity
 	material   *material.Resolver // references (ref+...): nil refuses them all
@@ -485,12 +488,10 @@ func (s *Server) listSecrets(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		if neverServed(sec) {
-			continue // a service login (spec 023), a sealed key (spec 039): the console lists them
+			continue // a service login (spec 023), a key record (spec 039): the console opens them by name
 		}
 		if verbs := s.policy.Verbs(c, sec); len(verbs) > 0 {
-			d := descriptor(sec, verbs)
-			s.withPublic(r.Context(), d, sec, verbs, nil)
-			out = append(out, d)
+			out = append(out, descriptor(sec, verbs))
 		}
 	}
 	writeJSON(w, http.StatusOK, out)
@@ -502,7 +503,7 @@ func (s *Server) getSecret(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if neverServed(sec) { // a service login (spec 023), a sealed key (spec 039)
+	if neverServed(sec) { // a service login (spec 023), a key record (spec 039)
 		problem(w, http.StatusNotFound, "not_found", fmt.Sprintf("no secret %q", sec.Name))
 		return
 	}
@@ -520,21 +521,21 @@ func (s *Server) getSecret(w http.ResponseWriter, r *http.Request) {
 		s.unavailable(w, "read", sec.Name, err)
 		return
 	}
+	// the record as read now: deleted and written anew between the two reads (as a key record, or without the
+	// caller's use), it is served as it is now - or not at all
+	if neverServed(full) {
+		problem(w, http.StatusNotFound, "not_found", fmt.Sprintf("no secret %q", sec.Name))
+		return
+	}
+	if verbs = s.policy.Verbs(c, full); !slices.Contains(verbs, "use") {
+		s.refuse(w, c, "use")
+		return
+	}
 	sec = full
 	body := descriptor(sec, verbs)
-	s.withPublic(r.Context(), body, sec, verbs, sec.Params)
-	// operations (spec 039) are served by a mint only: named, never material
+	// an operation (spec 039; tresor specs/050) is served as stored - its mint+unwrap:// reference, never a key -
+	// and computed by a mint
 	stored := sec.Params
-	ops := operationNames(stored)
-	if len(ops) > 0 {
-		stored = make(map[string]json.RawMessage, len(sec.Params))
-		for k, v := range sec.Params {
-			if !slices.Contains(ops, k) {
-				stored[k] = v
-			}
-		}
-		body["operations"] = ops
-	}
 	// references are read now, with the service's identity: a rotation in the vault reaches DuckDB at its next
 	// fetch; one that does not resolve fails this fetch - never an empty or a stale value
 	params, resolved, err := s.material.Resolve(r.Context(), stored)
@@ -559,8 +560,8 @@ func (s *Server) getSecret(w http.ResponseWriter, r *http.Request) {
 	for _, res := range resolved {
 		refKeys[res.Param] = true
 	}
-	for _, k := range ops {
-		refKeys[k] = true // not read for generators: not served at all
+	for k := range unwrap.Operations(params) {
+		refKeys[k] = true // an operation: served as stored, never read for generators
 	}
 	generatedKeys, expires, refusal := s.generated(r, c, sec, out, refKeys)
 	if refusal != nil {
@@ -568,9 +569,7 @@ func (s *Server) getSecret(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	body["params"] = out
-	body["redact_keys"] = slices.DeleteFunc(withKeys(sec.RedactKeys, generatedKeys), func(k string) bool {
-		return slices.Contains(ops, k)
-	})
+	body["redact_keys"] = withKeys(sec.RedactKeys, generatedKeys)
 	body["expires_at"] = nil
 	if !expires.IsZero() {
 		body["expires_at"] = s.expiresAt(expires).UTC().Format(time.RFC3339)
@@ -594,7 +593,41 @@ type secretBody struct {
 	Comment    *string                    `json:"comment"`
 }
 
-// validParams: every value a string or {type, value} (protocol, Material).
+// caseDuplicate finds two params whose names are equal under case folding (strings.EqualFold), the first two in
+// sorted order: DuckDB's secret keys are case-insensitive, and a mint finds its param in any case (tresor specs/050,
+// as its reference server).
+func caseDuplicate(params map[string]json.RawMessage) (string, string, bool) {
+	names := make([]string, 0, len(params))
+	for k := range params {
+		names = append(names, k)
+	}
+	slices.Sort(names)
+	seen := make(map[string]string, len(names))
+	for _, k := range names {
+		folded := foldKey(k)
+		if first, ok := seen[folded]; ok {
+			return first, k, true
+		}
+		seen[folded] = k
+	}
+	return "", "", false
+}
+
+// foldKey is a name's case-folding key: each rune the least of its simple-folding orbit, so two names have the same
+// key exactly when strings.EqualFold says they are equal.
+func foldKey(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		least := r
+		for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {
+			least = min(least, f)
+		}
+		b.WriteRune(least)
+	}
+	return b.String()
+}
+
 // duplicateKeys says whether a JSON object repeats a key (a map keeps only one of them).
 func duplicateKeys(raw json.RawMessage) bool {
 	dec := json.NewDecoder(strings.NewReader(string(raw)))
@@ -620,7 +653,11 @@ func duplicateKeys(raw json.RawMessage) bool {
 	return false
 }
 
+// validParams: every value a string or {type, value} (protocol, Material), no two names equal in any case.
 func validParams(params map[string]json.RawMessage, redact []string) error {
+	if a, b, ok := caseDuplicate(params); ok {
+		return fmt.Errorf("parameters %q and %q differ only in case: a secret's parameter names are case-insensitive", a, b)
+	}
 	for key, raw := range params {
 		if key == "" {
 			return errors.New("an empty parameter name")
@@ -692,10 +729,6 @@ func (s *Server) putSecret(w http.ResponseWriter, r *http.Request) {
 		problem(w, http.StatusUnprocessableEntity, "invalid_secret", "type is required")
 		return
 	}
-	if unwrap.IsType(body.Type) {
-		problem(w, http.StatusUnprocessableEntity, "invalid_secret", errUnwrapKeyWrite)
-		return
-	}
 	if err := validParams(body.Params, body.RedactKeys); err != nil {
 		problem(w, http.StatusUnprocessableEntity, "invalid_secret", err.Error())
 		return
@@ -727,8 +760,16 @@ func (s *Server) putSecret(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	body.RedactKeys = redact
-	// operations (spec 039): a sealed key's, its versions the secret's certificates
-	if body.RedactKeys, err = s.checkOperations(r.Context(), body.Type, body.Params, body.RedactKeys, nil); err != nil {
+	// a key record (spec 039): its keys read and parsed now, redacted - as a login's inputs
+	if unwrap.IsType(body.Type) {
+		if err := s.checkKeyRecord(body.Params); err != nil {
+			problem(w, http.StatusUnprocessableEntity, "invalid_secret", err.Error())
+			return
+		}
+		body.RedactKeys = withKeys(body.RedactKeys, []string{unwrap.ParamKeys})
+	}
+	// operations (spec 039): each a reference the configuration admits, a key record the writer may update
+	if body.RedactKeys, err = s.checkOperations(r.Context(), c, body.Type, body.Params, body.RedactKeys); err != nil {
 		if errors.Is(err, errKeyUnavailable) {
 			problem(w, http.StatusServiceUnavailable, "service_unavailable", strings.TrimPrefix(err.Error(), errKeyUnavailable.Error()+": "))
 			return
@@ -796,10 +837,6 @@ func (s *Server) upsert(w http.ResponseWriter, r *http.Request, name string, cre
 			refused = &refusal{http.StatusForbidden, kind, "the caller may not create " + strconv.Quote(name)}
 			return nil, errors.New("refused")
 		}
-		if isUnwrapKey(current) { // a sealed key is replaced by its import only (spec 039)
-			refused = &refusal{http.StatusUnprocessableEntity, "invalid_secret", errUnwrapKeyWrite}
-			return nil, errors.New("refused")
-		}
 		currentTag := strconv.Quote(strconv.FormatInt(current.Version, 10))
 		if ifNoneMatch == "*" || (ifNoneMatch != "" && ifNoneMatch == currentTag) {
 			return nil, errPrecondition
@@ -817,6 +854,11 @@ func (s *Server) upsert(w http.ResponseWriter, r *http.Request, name string, cre
 		}
 		next := *current
 		change(&next)
+		if ownType(current) != ownType(&next) { // tresor specs/050: a granted secret never becomes a key, nor a key servable
+			refused = &refusal{http.StatusUnprocessableEntity, "invalid_secret",
+				"a replace does not change a secret's type into or out of the service's own (tresor_service_login, tresor_unwrap_key)"}
+			return nil, errors.New("refused")
+		}
 		next.UpdatedAt = now
 		next.Version++
 		return &next, nil
@@ -862,7 +904,7 @@ func (s *Server) mutate(w http.ResponseWriter, r *http.Request, verb string,
 			return nil, state.ErrNotFound
 		}
 		verbs := s.policy.Verbs(c, current)
-		if len(verbs) == 0 || isUnwrapKey(current) { // a sealed key: its own commands only (spec 039)
+		if len(verbs) == 0 {
 			missing = true
 			return nil, state.ErrNotFound
 		}
@@ -946,10 +988,6 @@ func (s *Server) listGrants(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if isUnwrapKey(sec) { // granted to no one (spec 039); a service login's grants give its use (spec 023)
-		problem(w, http.StatusNotFound, "not_found", fmt.Sprintf("no secret %q", sec.Name))
-		return
-	}
 	if !slices.Contains(verbs, "grant") {
 		s.refuse(w, callerOf(r), "grant")
 		return
@@ -972,6 +1010,9 @@ func (s *Server) putGrant(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	saved, ok := s.mutate(w, r, "grant", func(current *state.Secret) (*state.Secret, error) {
+		if isUnwrapKey(current) { // spec 039; a service login's grants give its use (spec 023)
+			return nil, fmt.Errorf("%w: %s", errInvalid, errUnwrapKeyGrant)
+		}
 		// a grant gives `use` to a role or a group (specs/009): never one user, never a management verb
 		role, isRole := strings.CutPrefix(body.Principal, "role:")
 		group, isGroup := strings.CutPrefix(body.Principal, "group:")

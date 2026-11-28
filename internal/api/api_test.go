@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -100,15 +101,27 @@ func (r reply) json(t *testing.T) map[string]any {
 	t.Helper()
 	var out map[string]any
 	if err := json.Unmarshal(r.body, &out); err != nil {
-		t.Fatalf("not an object: %s", r.body)
+		t.Fatalf("not an object: %d bytes (never printed)", len(r.body))
 	}
 	return out
+}
+
+// brief is a reply as a failing test prints it: a problem's type and detail (the service's fixed words), any other
+// body by its length only - a body that may hold material is never printed
+func (r reply) brief() string {
+	if r.header.Get("Content-Type") == "application/problem+json" {
+		var p struct{ Type, Detail string }
+		if json.Unmarshal(r.body, &p) == nil {
+			return p.Type + ": " + p.Detail
+		}
+	}
+	return fmt.Sprintf("(%d bytes, not printed)", len(r.body))
 }
 
 func (r reply) problemType(t *testing.T) string {
 	t.Helper()
 	if r.header.Get("Content-Type") != "application/problem+json" {
-		t.Fatalf("not a problem: %d %s", r.status, r.body)
+		t.Fatalf("not a problem: %d (%d bytes: a body that may hold material is never printed)", r.status, len(r.body))
 	}
 	return r.json(t)["type"].(string)
 }

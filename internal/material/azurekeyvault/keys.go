@@ -264,7 +264,7 @@ func (s *Source) listKey(ctx context.Context, ref material.KeyRef) ([]material.K
 			}
 			v := material.KeyVersion{ID: version, Public: pub}
 			if a := resp.Attributes; a != nil {
-				v.NotBefore, v.Expires = a.NotBefore, a.Expires
+				v.NotBefore, v.Expires, v.Created = a.NotBefore, a.Expires, a.Created
 			}
 			versions = append(versions, v)
 			if decrypt {
@@ -305,9 +305,13 @@ func publicOf(k *azkeys.JSONWebKey) (pub *rsa.PublicKey, decrypt, ok bool) {
 	return &rsa.PublicKey{N: new(big.Int).SetBytes(k.N), E: int(e.Int64())}, !unwrapKey, true
 }
 
-// Decrypt is one version's unwrapKey (or decrypt, for a version allowed only that) of ciphertext, RSA-OAEP-256,
-// in the vault. The vault refusing it, or not holding it, drops the key's cached versions: the next use reads them.
-func (s *Source) Decrypt(ctx context.Context, ref material.KeyRef, version string, ciphertext []byte) ([]byte, error) {
+// Decrypt is one version's unwrapKey (or decrypt, for a version allowed only that) of ciphertext, RSA-OAEP-256 or
+// RSA-OAEP (alg), in the vault. The vault refusing it, or not holding it, drops the key's cached versions: the next
+// use reads them.
+func (s *Source) Decrypt(ctx context.Context, ref material.KeyRef, version string, ciphertext []byte, alg material.KeyAlg) ([]byte, error) {
+	if alg != material.KeyAlgOAEP256 && alg != material.KeyAlgOAEP {
+		return nil, fmt.Errorf("%w: %s: no such algorithm", material.ErrKeyFault, ref)
+	}
 	if err := s.keyAdmitted(ref); err != nil {
 		return nil, fmt.Errorf("%w: %v", material.ErrKeyRefused, err)
 	}
@@ -327,8 +331,8 @@ func (s *Source) Decrypt(ctx context.Context, ref material.KeyRef, version strin
 	s.mu.Unlock()
 	ctx, cancel := context.WithTimeout(ctx, s.keyTimeout)
 	defer cancel()
-	alg := azkeys.EncryptionAlgorithmRSAOAEP256
-	params := azkeys.KeyOperationParameters{Algorithm: &alg, Value: ciphertext}
+	algorithm := azkeys.EncryptionAlgorithm(alg) // RSA-OAEP-256, RSA-OAEP: Key Vault's names
+	params := azkeys.KeyOperationParameters{Algorithm: &algorithm, Value: ciphertext}
 	var result []byte
 	if decrypt {
 		var resp azkeys.DecryptResponse

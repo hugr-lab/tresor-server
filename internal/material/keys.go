@@ -26,7 +26,17 @@ type KeyVersion struct {
 	ID                 string
 	Public             *rsa.PublicKey
 	NotBefore, Expires *time.Time // the source refuses the key outside them; nil: no such date
+	Created            *time.Time // when the version was made: the newest are tried first (an EKM key's); nil: unknown
 }
+
+// KeyAlg is the padding a source decrypts with: RSA-OAEP-256 (SHA-256 for the hash and MGF1: SQL Server 2025's
+// backup keys) or RSA-OAEP (SHA-1: SQL Server Connector's EKM keys, tresor specs/050).
+type KeyAlg string
+
+const (
+	KeyAlgOAEP256 KeyAlg = "RSA-OAEP-256"
+	KeyAlgOAEP    KeyAlg = "RSA-OAEP"
+)
 
 // Usable says whether the version is within its dates at now: checked again at each use, the versions being read
 // a while ago.
@@ -57,8 +67,8 @@ type KeySource interface {
 	// KeyVersions are the key's versions that may unwrap, read as how says (KeyCached, KeyOnMiss, KeyNow); one
 	// read of a key at a time, its waiters taking what it read, each within its own ctx.
 	KeyVersions(ctx context.Context, ref KeyRef, how KeyRead) ([]KeyVersion, error)
-	// Decrypt is RSA-OAEP-256 of ciphertext (big-endian, the key's size) with one version, in the source.
-	Decrypt(ctx context.Context, ref KeyRef, version string, ciphertext []byte) ([]byte, error)
+	// Decrypt is RSA-OAEP of ciphertext (big-endian, the key's size) with one version, in the source: alg its hash.
+	Decrypt(ctx context.Context, ref KeyRef, version string, ciphertext []byte, alg KeyAlg) ([]byte, error)
 }
 
 // The classes of a key source's failures, as a mint answers them (tresor specs/048).

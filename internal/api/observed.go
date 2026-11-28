@@ -90,12 +90,8 @@ var auditKinds = map[string]string{
 	"PATCH /admin/v1/secrets/{name}/params": audit.KindWrite,
 	"GET /admin/v1/grants":                  audit.KindInspect,
 	"POST /admin/v1/refs-check":             audit.KindInspect,
-	// spec 039: the mint, and the sealed keys
-	"POST /v1/secrets/{name}/mint":                           audit.KindMint,
-	"GET /admin/v1/unwrap-keys":                              audit.KindInspect,
-	"POST /admin/v1/unwrap-keys":                             audit.KindWrite,
-	"DELETE /admin/v1/unwrap-keys/{name}":                    audit.KindDelete,
-	"DELETE /admin/v1/unwrap-keys/{name}/versions/{version}": audit.KindDelete,
+	// spec 039: the mint
+	mintRoute: audit.KindMint,
 }
 
 // outcome reads an answer's status as the audit says it.
@@ -109,6 +105,28 @@ func outcome(status int) string {
 		return "precondition"
 	case status == http.StatusUnprocessableEntity, status == http.StatusBadRequest:
 		return "invalid"
+	}
+	return "error"
+}
+
+// mintRoute is a computed param's mint (spec 039).
+const mintRoute = "POST /v1/secrets/{name}/mint"
+
+// mintOutcome reads a mint's answer as the protocol's audit names it (Computed parameters): ok, invalid_input,
+// rate_limited, denied, refused, not_found, error - every exit has one. A handler's own (refused: the key's service
+// refused this one) is set over it.
+func mintOutcome(status int) string {
+	switch {
+	case status < 300:
+		return "ok"
+	case status == http.StatusNotFound:
+		return "not_found"
+	case status == http.StatusUnauthorized, status == http.StatusForbidden:
+		return "denied"
+	case status == http.StatusUnprocessableEntity, status == http.StatusBadRequest:
+		return "invalid_input"
+	case status == http.StatusTooManyRequests:
+		return "rate_limited"
 	}
 	return "error"
 }
@@ -181,11 +199,17 @@ func (s *Server) finish(r *http.Request, o *observation, span trace.Span, status
 		kind = o.kind
 	}
 	result := outcome(status)
+	if o.pattern == mintRoute {
+		result = mintOutcome(status)
+	}
 	if o.outcome != "" && o.answered {
 		result = o.outcome
 	}
 	if !o.answered {
 		result, o.problem = "error", "abandoned" // the request ended (or the handler panicked) with no answer
+	}
+	if o.pattern == mintRoute {
+		telemetry.Add(ctx, telemetry.Operations, attribute.String("outcome", result)) // every mint, by its outcome
 	}
 	if span.IsRecording() {
 		span.SetName(route)

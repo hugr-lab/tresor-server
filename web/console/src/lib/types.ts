@@ -48,6 +48,7 @@ export interface Shape {
   type?: string
   provider?: string
   params: ShapeParam[]
+  descriptor?: Descriptor // a secret's: a record never listed (a service login, a key record) is opened by its name
 }
 
 export interface Source {

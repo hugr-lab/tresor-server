@@ -28,7 +28,8 @@ function Detail({ name }: { name: string }) {
   const [editing, setEditing] = useState<string | null>(null)
   const [failure, setFailure] = useState<unknown>(null)
   const shape = useLoad(() => api.get<Shape>(`/admin/v1/secrets/${seg(name)}/shape${shown ? '?values=1' : ''}`).then((r) => r.data), [api, name, shown])
-  const d = secrets.data?.find((s) => s.name === name)
+  // a record never listed (a service login, a key record: spec 039) is opened by its name: its shape's descriptor
+  const d = secrets.data?.find((s) => s.name === name) ?? shape.data?.descriptor
   const rows = useMemo(() => rowsOf(shape.data?.params ?? []), [shape.data])
   if (shape.error) return <ErrorState error={shape.error} onRetry={shape.reload} />
   if (secrets.error) return <ErrorState error={secrets.error} onRetry={secrets.reload} />

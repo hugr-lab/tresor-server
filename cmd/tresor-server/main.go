@@ -8,6 +8,7 @@ package main
 import (
 	"context"
 	"crypto"
+	"crypto/fips140"
 	"crypto/tls"
 	"errors"
 	"flag"
@@ -18,7 +19,6 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -98,8 +98,6 @@ func main() {
 		run = func(configPath string, log *slog.Logger) error {
 			return reseal(configPath, inv.rotate, inv.retire, log)
 		}
-	case "unwrap-key":
-		run = func(configPath string, log *slog.Logger) error { return unwrapKey(configPath, inv.unwrapKey, log) }
 	}
 	if err := run(inv.configPath, log); err != nil {
 		if errors.Is(err, errFindings) {
@@ -107,9 +105,6 @@ func main() {
 			os.Exit(3)
 		}
 		command := inv.command
-		if command == "unwrap-key" {
-			command += " " + inv.unwrapKey.sub
-		}
 		log.Error("tresor-server "+command+" stopped", "error", err.Error())
 		os.Exit(1)
 	}
@@ -120,24 +115,15 @@ type invocation struct {
 	command, configPath  string
 	tagUntagged, resolve bool
 	rotate, retire       bool
-	unwrapKey            unwrapKeyArgs // spec 039
 }
 
-// parseArgs reads [rewrap | refs | mac | reseal | unwrap-key <sub>] and the flags; an error is a usage error (exit 2).
+// parseArgs reads [rewrap | refs | mac | reseal] and the flags; an error is a usage error (exit 2).
 func parseArgs(args []string) (invocation, error) {
 	inv := invocation{command: "serve"}
-	if len(args) > 0 && (args[0] == "rewrap" || args[0] == "refs" || args[0] == "mac" || args[0] == "reseal" ||
-		args[0] == "unwrap-key") {
+	if len(args) > 0 && (args[0] == "rewrap" || args[0] == "refs" || args[0] == "mac" || args[0] == "reseal") {
 		inv.command, args = args[0], args[1:]
 	}
 	name := "tresor-server " + inv.command
-	if inv.command == "unwrap-key" {
-		if len(args) == 0 || !slices.Contains(unwrapKeyCommands, args[0]) {
-			return inv, fmt.Errorf("usage: tresor-server unwrap-key <%s> -config <file> ...", strings.Join(unwrapKeyCommands, " | "))
-		}
-		inv.unwrapKey.sub, args = args[0], args[1:]
-		name += " " + inv.unwrapKey.sub
-	}
 	flags := flag.NewFlagSet(name, flag.ContinueOnError)
 	flags.StringVar(&inv.configPath, "config", "", "the configuration file (optional: TRESOR_CONFIG and "+
 		"TRESOR_<SETTING> variables are read over it)")
@@ -150,23 +136,6 @@ func parseArgs(args []string) (invocation, error) {
 			"leave it too)")
 		flags.BoolVar(&inv.retire, "retire", false, "reseal: then delete the data keys no row uses, superseded longer "+
 			"than keys.cache_ttl ago")
-	case "unwrap-key": // spec 039
-		u := &inv.unwrapKey
-		if u.sub != "list" {
-			flags.StringVar(&u.name, "name", "", "the sealed key's name (mint+unwrap://key/<name>)")
-		}
-		switch u.sub {
-		case "import":
-			flags.StringVar(&u.certificate, "certificate", "", "the certificate: DER (.cer) or PEM")
-			flags.StringVar(&u.key, "key", "", "its private key: a PVK (BACKUP CERTIFICATE ... WITH PRIVATE KEY), a PFX or a PEM")
-			flags.StringVar(&u.passwordFile, "password-file", "", "a file holding the key's password (never on the command line); "+
-				"none for an unencrypted key")
-		case "delete-version":
-			flags.IntVar(&u.version, "version", 0, "the version to delete (unwrap-key list)")
-			flags.BoolVar(&u.force, "force", false, "delete it while a secret's certificates still name it")
-		case "delete":
-			flags.BoolVar(&u.force, "force", false, "delete it while a secret still unwraps with it")
-		}
 	case "refs":
 		flags.BoolVar(&inv.resolve, "resolve", false, "refs: read each admitted reference too, and list those that "+
 			"do not resolve (the value is never printed)")
@@ -176,7 +145,7 @@ func parseArgs(args []string) (invocation, error) {
 	}
 	if flags.NArg() > 0 {
 		// `tresor-server -config x rewrap` must not start the service: the command comes first
-		return inv, fmt.Errorf("unexpected arguments %q (usage: tresor-server [rewrap | refs | mac | reseal | unwrap-key <sub>] -config <file>)", flags.Args())
+		return inv, fmt.Errorf("unexpected arguments %q (usage: tresor-server [rewrap | refs | mac | reseal] -config <file>)", flags.Args())
 	}
 	return inv, nil
 }
@@ -792,6 +761,9 @@ func previousKEKs(cfg *config.Config) []map[string]string {
 }
 
 func serve(configPath string, log *slog.Logger) error {
+	if err := fipsOnly(fips140.Enforced()); err != nil {
+		return err
+	}
 	cfg, fromEnv, err := config.Load(configPath)
 	if err != nil {
 		return err
@@ -1285,4 +1257,16 @@ func newVaultClient(v config.Vault) (*vault.Client, error) {
 	return vault.New(vault.Config{Address: v.Address, Namespace: v.Namespace, CAFile: v.CAFile,
 		Auth: vault.Auth{Method: v.Auth.Method, Mount: v.Auth.Mount, Role: v.Auth.Role, JWTFile: v.Auth.JWTFile,
 			TokenFile: v.Auth.TokenFile}})
+}
+
+// fipsOnly refuses to serve under GODEBUG=fips140=only (spec 039, tresor specs/050): the mint's unwrap needs what
+// FIPS 140-3 mode refuses - PKCS#1 v1.5 decryption (SQL Server 2017-2022), RSA keys under 2048 bits (older
+// certificates) and RSA-OAEP with SHA-1 (EKM keys) - so it would serve them broken; the service does not start.
+func fipsOnly(enforced bool) error {
+	if enforced {
+		return errors.New("GODEBUG=fips140=only is set: the mint's unwrap needs PKCS#1 v1.5 decryption, RSA keys " +
+			"under 2048 bits and RSA-OAEP with SHA-1, which FIPS 140-3 mode refuses - run without fips140=only " +
+			"(fips140=on keeps the FIPS module without refusing them)")
+	}
+	return nil
 }

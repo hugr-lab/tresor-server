@@ -82,7 +82,7 @@ func TestParseKey(t *testing.T) {
 	if _, err := s.KeyVersions(context.Background(), ref, material.KeyCached); !errors.Is(err, material.ErrKeyRefused) {
 		t.Fatalf("the KEK used: %v", err)
 	}
-	if _, err := s.Decrypt(context.Background(), ref, "0123456789abcdef0123456789abcdef", []byte{1}); !errors.Is(err, material.ErrKeyRefused) {
+	if _, err := s.Decrypt(context.Background(), ref, "0123456789abcdef0123456789abcdef", []byte{1}, material.KeyAlgOAEP256); !errors.Is(err, material.ErrKeyRefused) {
 		t.Fatalf("the KEK used: %v", err)
 	}
 }
@@ -150,7 +150,7 @@ func TestKeyVersions(t *testing.T) {
 		key *rsa.PrivateKey
 	}{{id2, k2}, {id4, k4}} {
 		ct := encrypt(t, c.key, "a content key")
-		out, err := s.Decrypt(ctx, ref, c.id, ct)
+		out, err := s.Decrypt(ctx, ref, c.id, ct, material.KeyAlgOAEP256)
 		if err != nil || string(out) != "a content key" {
 			t.Fatalf("%s: %q %v", c.id, out, err)
 		}
@@ -159,13 +159,13 @@ func TestKeyVersions(t *testing.T) {
 		}
 	}
 	// a ciphertext that is not the key's: the vault's 400 BadParameter, the input's
-	if _, err := s.Decrypt(ctx, ref, id4, make([]byte, 256)); !errors.Is(err, material.ErrKeyInput) {
+	if _, err := s.Decrypt(ctx, ref, id4, make([]byte, 256), material.KeyAlgOAEP256); !errors.Is(err, material.ErrKeyInput) {
 		t.Fatalf("a bad ciphertext: %v", err)
 	}
 	// a disabled version: the vault's 403 KeyDisabled, the key's (gone) - and the cached versions dropped, read at
 	// the next use
 	lists, _ := v.Counts()
-	if _, err := s.Decrypt(ctx, ref, id1, encrypt(t, k1, "x")); !errors.Is(err, material.ErrKeyGone) {
+	if _, err := s.Decrypt(ctx, ref, id1, encrypt(t, k1, "x"), material.KeyAlgOAEP256); !errors.Is(err, material.ErrKeyGone) {
 		t.Fatalf("a disabled version: %v", err)
 	}
 	s.KeyVersions(ctx, ref, material.KeyCached)
@@ -182,7 +182,7 @@ func TestKeyVersions(t *testing.T) {
 	if _, err := narrow.KeyVersions(ctx, ref, material.KeyCached); !errors.Is(err, material.ErrKeyRefused) {
 		t.Fatalf("outside the keys: %v", err)
 	}
-	if _, err := narrow.Decrypt(ctx, ref, id4, encrypt(t, k4, "x")); !errors.Is(err, material.ErrKeyRefused) {
+	if _, err := narrow.Decrypt(ctx, ref, id4, encrypt(t, k4, "x"), material.KeyAlgOAEP256); !errors.Is(err, material.ErrKeyRefused) {
 		t.Fatalf("outside the keys: %v", err)
 	}
 }
@@ -288,7 +288,7 @@ func TestKeyFailures(t *testing.T) {
 			t.Errorf("%d: the error names the status and code, never a body: %v", c.status, err)
 		}
 		if c.on == "" {
-			if _, err = s.Decrypt(ctx, ref, id, ct); !errors.Is(err, c.want) || material.RetryAfter(err) != c.retryAfter {
+			if _, err = s.Decrypt(ctx, ref, id, ct, material.KeyAlgOAEP256); !errors.Is(err, c.want) || material.RetryAfter(err) != c.retryAfter {
 				t.Errorf("%d, decrypting: %v", c.status, err)
 			}
 		}
@@ -297,13 +297,13 @@ func TestKeyFailures(t *testing.T) {
 	s := keySource(v, azkv.Options{KeyTimeout: 300 * time.Millisecond})
 	ref, _ := s.ParseKey("corp-vault/backup")
 	v.Fail(400, "KeyNotSupported", "", "ops")
-	if _, err := s.Decrypt(ctx, ref, id, ct); !errors.Is(err, material.ErrKeyFault) {
+	if _, err := s.Decrypt(ctx, ref, id, ct, material.KeyAlgOAEP256); !errors.Is(err, material.ErrKeyFault) {
 		t.Fatalf("another 400: %v", err)
 	}
 	v.Fail(0, "", "", "")
 	v.Delay(time.Second)
 	start := time.Now()
-	if _, err := s.Decrypt(ctx, ref, id, ct); !errors.Is(err, material.ErrKeyUnavailable) || time.Since(start) > 900*time.Millisecond {
+	if _, err := s.Decrypt(ctx, ref, id, ct, material.KeyAlgOAEP256); !errors.Is(err, material.ErrKeyUnavailable) || time.Since(start) > 900*time.Millisecond {
 		t.Fatalf("no answer in time: %v after %s", err, time.Since(start))
 	}
 	v.Delay(0)

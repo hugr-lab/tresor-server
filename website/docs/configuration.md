@@ -269,16 +269,16 @@ Web pages that run tresor in DuckDB-wasm call the service from the browser, acro
 | `dynamic.identities` | The workload identities and client keys a [rule or a `jwt_assertion`](generated.md#a-key-a-workload-identity-jwt_assertion-and-rules) may use: `name` (once each) and `kind`, and per kind: `azure` - `client_id`, `scopes`, `destinations`; `gcp` - `service_account`, `scopes`, `destinations`; `aws_rds` - `role_arn`, `endpoints`, `users`, `destinations`; `aws_sts` - `role_arn` (required), `duration` (15m-12h, default 1h), `destinations`; `jwt` - `client` (as `exchange`: `client_auth` `keyvault`, `vault`, `awskms`, `gcpkms` or `key_file`), `audience`, `token_urls`; `snowflake` - `account` (no `.`), `user`, `public_key_fp`, `client` (`client_auth` and `key` or `key_file` only), `token_urls`. Another kind's field is refused; every kind but `jwt` and `snowflake` lists its `destinations`. |
 | `dynamic.margin` | `expires_at` is this long before what was generated expires, at most half of what is left: up to `1h`; unset (or `0`), `10m`. |
 
-### `mint`, `public_params`
+### `mint`
 
-[SQL Server backup keys](backup-keys.md) (spec 039): the mint, and the params a descriptor shows.
+[SQL Server backup keys](backup-keys.md) (spec 039): the mint. The keys themselves are secrets
+(`tresor_unwrap_key`, or `ref+` references): nothing to configure but their sources' allowlists.
 
 | Setting | |
 | --- | --- |
 | `mint.burst` | The mints one caller may make at once on one secret (a token bucket per caller and secret): 1-10000; unset, `64` - a striped backup's files. |
-| `mint.per_second` | The bucket's refill per second: 1-10000; unset, `8`. Past it a mint is `429 rate_limited` with `Retry-After`. The same bounds apply to each key version's bucket; under a delegation grant the caller is the server. Per replica. |
+| `mint.per_second` | The bucket's refill per second: 1-10000; unset, `8`. Past it a mint is `429 rate_limited` with `Retry-After`. The same bounds apply to each key's bucket (per key and certificate); under a delegation grant the caller is the server. Per replica. |
 | `mint.cache_ttl` | The `cache_ttl` a mint answers - how long tresor may reuse the value, in memory, for the same caller, secret version, input and context: up to `1h`; `0`, none (every use a request); unset, `5m`. |
-| `public_params` | By a secret's type, the params its descriptor shows to a caller who holds `use` (`public`), so a consumer chooses among secrets with no material fetched: `{<type>: [<param>, ...]}`. A type named here takes its list over the built-in one (`mssql_backup_key`: `certificates`, `thumbprints`, `certificate`, `thumbprint`). A param the secret redacts, generates, serves by an operation or reads from a reference is never shown. |
 
 ### `audit`, `telemetry`
 

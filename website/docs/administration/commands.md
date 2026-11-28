@@ -10,7 +10,7 @@ KEK rights and identity - as a job, never in a shell.
 ## The commands
 
 ```
-tresor-server [rewrap | refs | mac | reseal | unwrap-key <import | list | delete | delete-version>] [flags] [-config <file>]
+tresor-server [rewrap | refs | mac | reseal] [flags] [-config <file>]
 ```
 
 | Command | Does |
@@ -21,7 +21,6 @@ tresor-server [rewrap | refs | mac | reseal | unwrap-key <import | list | delete
 | `refs` | lists the stored references the configuration would not admit; `-resolve` reads each one too ([Operations](../operations.md#checking-references)) |
 | `mac` | SQL stores: gives every row with no MAC, or a stale one, a MAC - once, for a database from before 0.2 ([Upgrading](upgrading.md)) |
 | `reseal` | moves every row to the active data key; `-rotate` makes a new active one first; `-retire` then deletes the data keys nothing uses ([Data keys](data-keys.md)) |
-| `unwrap-key` | a SQL Server certificate's key sealed in the service: `import -name -certificate -key [-password-file]`, `list`, `delete -name [-force]`, `delete-version -name -version [-force]` ([SQL Server backup keys](../backup-keys.md)) |
 
 - The configuration comes from `-config <file>`, then `TRESOR_CONFIG`, then the `TRESOR_*` variables, as the
   service's ([Configuration](../configuration.md)). The command comes first: `tresor-server -config x rewrap` is a
