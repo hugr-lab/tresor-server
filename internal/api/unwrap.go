@@ -187,7 +187,7 @@ func (s *Server) mintSecret(w http.ResponseWriter, r *http.Request) {
 	o.event.Version = full.Version
 	var body mintBody
 	raw, err := io.ReadAll(io.LimitReader(r.Body, 96<<10+1))
-	if err != nil || len(raw) > 96<<10 || json.Unmarshal(raw, &body) != nil {
+	if err != nil || len(raw) > 96<<10 || json.Unmarshal(raw, &body) != nil || body.Param == "" {
 		refuseInput("the body is not {param, input, context?}")
 		return
 	}

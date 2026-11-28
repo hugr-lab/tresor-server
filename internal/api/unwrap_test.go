@@ -222,11 +222,10 @@ func TestMintUnwrap(t *testing.T) {
 		"empty":                           mintBodyOf("unwrap", "", ""),
 		"not a body":                      `[1]`,
 		"a context of numbers":            `{"param":"unwrap","input":"` + v2048.input(t) + `","context":{"thumbprint":1}}`,
+		"no param":                        `{"input":"` + v2048.input(t) + `"}`,
+		"an input not a string":           `{"param":"unwrap","input":1}`,
 	} {
 		r := f.do("POST", "/v1/secrets/restore/mint", f.alice, body)
-		if name == "not a body" && r.status == 404 {
-			continue // no param named: no operation
-		}
 		if r.status != 422 || r.problemType(t) != "invalid_input" || r.json(t)["detail"] != invalidInput {
 			t.Fatalf("%s: %d %s", name, r.status, r.body)
 		}
