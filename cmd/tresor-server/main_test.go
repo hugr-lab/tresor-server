@@ -87,3 +87,13 @@ func TestPasswordOutsideEverySourceAtStart(t *testing.T) {
 		t.Fatal("AdmitsPlace")
 	}
 }
+
+// GODEBUG=fips140=only refuses what the mint's unwrap needs (spec 039): the service says so and does not start
+func TestFIPSOnly(t *testing.T) {
+	if err := fipsOnly(false); err != nil {
+		t.Fatal(err)
+	}
+	if err := fipsOnly(true); err == nil || !strings.Contains(err.Error(), "fips140=only") || !strings.Contains(err.Error(), "PKCS#1 v1.5") {
+		t.Fatalf("under fips140=only: %v", err)
+	}
+}

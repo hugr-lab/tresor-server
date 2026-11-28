@@ -488,7 +488,7 @@ func (s *Server) listSecrets(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		if neverServed(sec) {
-			continue // a service login (spec 023), a key record (spec 039): the console lists them
+			continue // a service login (spec 023), a key record (spec 039): the console opens them by name
 		}
 		if verbs := s.policy.Verbs(c, sec); len(verbs) > 0 {
 			out = append(out, descriptor(sec, verbs))
@@ -519,6 +519,16 @@ func (s *Server) getSecret(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		s.unavailable(w, "read", sec.Name, err)
+		return
+	}
+	// the record as read now: deleted and written anew between the two reads (as a key record, or without the
+	// caller's use), it is served as it is now - or not at all
+	if neverServed(full) {
+		problem(w, http.StatusNotFound, "not_found", fmt.Sprintf("no secret %q", sec.Name))
+		return
+	}
+	if verbs = s.policy.Verbs(c, full); !slices.Contains(verbs, "use") {
+		s.refuse(w, c, "use")
 		return
 	}
 	sec = full

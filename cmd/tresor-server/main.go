@@ -8,6 +8,7 @@ package main
 import (
 	"context"
 	"crypto"
+	"crypto/fips140"
 	"crypto/tls"
 	"errors"
 	"flag"
@@ -760,6 +761,9 @@ func previousKEKs(cfg *config.Config) []map[string]string {
 }
 
 func serve(configPath string, log *slog.Logger) error {
+	if err := fipsOnly(fips140.Enforced()); err != nil {
+		return err
+	}
 	cfg, fromEnv, err := config.Load(configPath)
 	if err != nil {
 		return err
@@ -1253,4 +1257,16 @@ func newVaultClient(v config.Vault) (*vault.Client, error) {
 	return vault.New(vault.Config{Address: v.Address, Namespace: v.Namespace, CAFile: v.CAFile,
 		Auth: vault.Auth{Method: v.Auth.Method, Mount: v.Auth.Mount, Role: v.Auth.Role, JWTFile: v.Auth.JWTFile,
 			TokenFile: v.Auth.TokenFile}})
+}
+
+// fipsOnly refuses to serve under GODEBUG=fips140=only (spec 039, tresor specs/050): the mint's unwrap needs what
+// FIPS 140-3 mode refuses - PKCS#1 v1.5 decryption (SQL Server 2017-2022), RSA keys under 2048 bits (older
+// certificates) and RSA-OAEP with SHA-1 (EKM keys) - so it would serve them broken; the service does not start.
+func fipsOnly(enforced bool) error {
+	if enforced {
+		return errors.New("GODEBUG=fips140=only is set: the mint's unwrap needs PKCS#1 v1.5 decryption, RSA keys " +
+			"under 2048 bits and RSA-OAEP with SHA-1, which FIPS 140-3 mode refuses - run without fips140=only " +
+			"(fips140=on keeps the FIPS module without refusing them)")
+	}
+	return nil
 }

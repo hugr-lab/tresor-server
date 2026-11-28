@@ -35,19 +35,19 @@ func TestMintAzureKeyVaultSources(t *testing.T) {
 		"the service's own key": {backupSecret("mint+unwrap://partner/corp-vault/backup-kek", both, nil), "the service's own key"},
 	} {
 		if r := f.do("PUT", "/v1/secrets/restore", f.admin, c.body); r.status != 422 || !strings.Contains(string(r.body), c.detail) {
-			t.Fatalf("%s: %d %s", name, r.status, r.body)
+			t.Fatalf("%s: %d %s", name, r.status, r.brief())
 		}
 	}
 	const ref = "mint+unwrap://partner/corp-vault/backup"
 	if r := f.do("PUT", "/v1/secrets/restore", f.admin, backupSecret(ref, both, nil)); r.status != 201 {
-		t.Fatalf("a named source's key: %d %s", r.status, r.body)
+		t.Fatalf("a named source's key: %d %s", r.status, r.brief())
 	}
 	// the console's edit: no call to the vault (a write reads no key), even one down
 	before := v.Requests()
 	v.Fail(503, "ServiceUnavailable", "", "")
 	if r := f.do("PATCH", "/admin/v1/secrets/restore/params", f.admin, `{"keep":["unwrap","certificates"],"set":{"note":"x"}}`,
 		"If-Match", `"1"`); r.status != 200 {
-		t.Fatalf("the console's edit: %d %s", r.status, r.body)
+		t.Fatalf("the console's edit: %d %s", r.status, r.brief())
 	}
 	if n := v.Requests() - before; n != 0 {
 		t.Fatalf("the console's edit: %d requests to the vault", n)
@@ -58,18 +58,18 @@ func TestMintAzureKeyVaultSources(t *testing.T) {
 		return f.do("POST", "/v1/secrets/restore/mint", f.alice, mintBodyOf("unwrap", vec.input(t), vec.Thumbprint))
 	}
 	if r := mint(v2048); r.status != 200 || r.json(t)["value"] != v2048.value(t) {
-		t.Fatalf("a version allowed decrypt only: %d %s", r.status, r.body)
+		t.Fatalf("a version allowed decrypt only: %d %s", r.status, r.brief())
 	}
 	// a persistent miss: the version disabled - the vault's 403 KeyDisabled once (cached: an operator's, 500),
 	// then its versions are read once, whatever the mints: no version holds the certificate, the mint's 422
 	v.SetEnabled("backup", id3072, false)
 	if r := mint(v3072); r.status != 500 {
-		t.Fatalf("a disabled version, cached: %d %s", r.status, r.body)
+		t.Fatalf("a disabled version, cached: %d %s", r.status, r.brief())
 	}
 	lists, _ := v.Counts()
 	for range 10 {
 		if r := mint(v3072); r.status != 422 {
-			t.Fatalf("a disabled version, read again: %d %s", r.status, r.body)
+			t.Fatalf("a disabled version, read again: %d %s", r.status, r.brief())
 		}
 	}
 	if after, _ := v.Counts(); after-lists != 1 {
@@ -80,6 +80,6 @@ func TestMintAzureKeyVaultSources(t *testing.T) {
 	past := time.Now().Add(-time.Minute)
 	v.SetDates("backup", id3072, nil, &past)
 	if r := f.do("PUT", "/v1/secrets/restore", f.admin, backupSecret(ref, both, nil)); r.status != 200 {
-		t.Fatalf("an expired version's certificate: %d %s", r.status, r.body)
+		t.Fatalf("an expired version's certificate: %d %s", r.status, r.brief())
 	}
 }

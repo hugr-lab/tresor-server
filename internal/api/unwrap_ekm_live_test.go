@@ -82,7 +82,7 @@ func TestLiveMintEKM(t *testing.T) {
 	f.srv.material = material.New(traced.Source(azkv.New([]azkv.Allow{{Vault: vault, Keys: keys}}, cred, azkv.Options{})))
 	for _, k := range keys {
 		r := f.do("PUT", "/v1/secrets/ekm-"+k, f.admin, ekmSecret("mint+unwrap://azkv/"+vault+"/"+k, byKey[k]...))
-		step("the EKM secret over "+k+" written", r.status == 201, r.status, string(r.body))
+		step("the EKM secret over "+k+" written", r.status == 201, r.status, r.brief())
 		f.do("PUT", "/v1/secrets/ekm-"+k+"/grants/a", f.admin, `{"principal":"role:analysts","verbs":["use"]}`)
 	}
 	wellFormed := func(value string) bool {

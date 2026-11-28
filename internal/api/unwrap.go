@@ -79,6 +79,9 @@ func (s *Server) keyReader() *unwrap.Reader {
 // refused. The operation is served as stored (its reference): redact is answered as written.
 func (s *Server) checkOperations(ctx context.Context, c *auth.Caller, typ string, params map[string]json.RawMessage,
 	redact []string) ([]string, error) {
+	if err := refuseEscapedOperations(params); err != nil {
+		return nil, err
+	}
 	ops := unwrap.Operations(params)
 	if len(ops) == 0 {
 		return redact, nil
@@ -106,18 +109,47 @@ func (s *Server) checkOperations(ctx context.Context, c *auth.Caller, typ string
 	return redact, nil
 }
 
+// refuseEscapedOperations refuses a literal that would be served as a string reading mint+<operation>:// for an
+// operation this version serves - mint++unwrap://..., which generators' escape serves as mint+unwrap://...: that is
+// the service's own syntax, never a literal (tresor specs/050).
+func refuseEscapedOperations(params map[string]json.RawMessage) error {
+	keys := make([]string, 0, len(params))
+	for k := range params {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		_, _, err := walkStrings(params[k], func(text string) (string, bool, error) {
+			for _, op := range servedOperations {
+				if strings.HasPrefix(text, "mint++"+op+"://") {
+					return "", false, fmt.Errorf("parameter %q would be served as mint+%s://…, the service's own reference "+
+						"to an operation: never a literal", k, op)
+				}
+			}
+			return text, false, nil
+		})
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // checkReference checks one operation's reference at a write: what it names is one the configuration admits, and
 // a key record the writer may update.
 func (s *Server) checkReference(ctx context.Context, c *auth.Caller, param string, ref unwrap.Ref) error {
 	switch {
 	case ref.Record != "":
-		rec, err := s.keyReader().Record(ctx, ref.Record)
-		if errors.Is(err, unwrap.ErrKeyUnavailable) {
+		// its descriptor only: the type and the grants, never its keys unsealed
+		rec, err := s.store.Describe(ctx, ref.Record)
+		switch {
+		case errors.Is(err, state.ErrNotFound):
+			return fmt.Errorf("parameter %q: no %s %q", param, unwrap.Type, ref.Record)
+		case err != nil:
 			s.log.Warn("a key record could not be read at a write", "key", ref.String(), "error", err.Error())
 			return fmt.Errorf("%w: parameter %q: %s could not be read now - try again", errKeyUnavailable, param, ref)
-		}
-		if err != nil {
-			return fmt.Errorf("parameter %q: %v", param, err)
+		case !unwrap.IsType(rec.Type):
+			return fmt.Errorf("parameter %q: %q is no %s (its type is %s)", param, ref.Record, unwrap.Type, rec.Type)
 		}
 		// tresor specs/050: who may create a secret may not compute with a key it cannot manage
 		if !slices.Contains(s.policy.Verbs(c, rec), "update") {
@@ -150,12 +182,16 @@ const invalidInput = "the input does not compute for this operation"
 // thumbprintText is what a context's thumbprint may be, to be audited as sent.
 var thumbprintText = regexp.MustCompile(`^[0-9A-Fa-f]{40}$`)
 
-// mintBody is a mint's request (tresor specs/048).
+// mintBody is a mint's request (tresor specs/048, 050): the param, the operation its stored value names, the input.
 type mintBody struct {
-	Param   string                     `json:"param"`
-	Input   string                     `json:"input"`
-	Context map[string]json.RawMessage `json:"context"`
+	Param     string                     `json:"param"`
+	Operation string                     `json:"operation"`
+	Input     string                     `json:"input"`
+	Context   map[string]json.RawMessage `json:"context"`
 }
+
+// servedOperations are the operations this version computes: mint+<operation>://... in a param's stored value.
+var servedOperations = []string{"unwrap"}
 
 // mintSecret is POST /v1/secrets/{name}/mint.
 func (s *Server) mintSecret(w http.ResponseWriter, r *http.Request) {
@@ -193,16 +229,25 @@ func (s *Server) mintSecret(w http.ResponseWriter, r *http.Request) {
 		s.unavailable(w, "read", sec.Name, err)
 		return
 	}
+	// the record as read now (deleted and written anew between the reads: a key record, or without the use)
+	if neverServed(full) {
+		problem(w, http.StatusNotFound, "not_found", fmt.Sprintf("no secret %q", sec.Name))
+		return
+	}
+	if !slices.Contains(s.policy.Verbs(c, full), "use") {
+		s.refuse(w, c, "use")
+		return
+	}
 	o.event.Version = full.Version
 	var body mintBody
 	raw, err := io.ReadAll(io.LimitReader(r.Body, 96<<10+1))
-	if err != nil || len(raw) > 96<<10 || json.Unmarshal(raw, &body) != nil || body.Param == "" {
-		refuseInput("the body is not {param, input, context?}")
+	if err != nil || len(raw) > 96<<10 || json.Unmarshal(raw, &body) != nil || body.Param == "" || body.Operation == "" {
+		refuseInput("the body is not {param, operation, input, context?}")
 		return
 	}
-	ops := unwrap.Operations(full.Params)
-	ref, declared := ops[body.Param]
-	if !declared {
+	// the param's stored value names the operation that computes it, and the request the same (tresor specs/050)
+	ref, declared := unwrap.Operations(full.Params)[body.Param]
+	if !declared || !slices.Contains(servedOperations, body.Operation) || !strings.HasPrefix(ref, "mint+"+body.Operation+"://") {
 		problem(w, http.StatusNotFound, "not_found", "the secret declares no such operation")
 		return
 	}
@@ -291,6 +336,11 @@ type mintRequest struct {
 // refused it. Unknown keys are ignored.
 func (m *mintRequest) readContext(ctx map[string]json.RawMessage, o *observation, refuseInput func(string)) bool {
 	audited := map[string]string{}
+	for k := range ctx { // the keys sent, by name; a value only the operation's own (below)
+		if k != "thumbprint" && k != "padding" {
+			audited[k] = "(not audited)"
+		}
+	}
 	defer func() {
 		if len(audited) > 0 {
 			o.event.Context = audited
@@ -333,7 +383,7 @@ func (s *Server) mintHeld(w http.ResponseWriter, r *http.Request, o *observation
 	// the key's own bucket, per certificate: every caller's mints with it, together - before it is read, so a read
 	// is a mint the limit counts
 	for _, cert := range certs {
-		if !s.rateLimited(w, r, o, "key\x00"+ref.String()+"\x00"+unwrap.Thumbprint(cert)) {
+		if !s.rateLimited(w, r, o, heldBucket(ref, cert)) {
 			return
 		}
 	}
@@ -440,6 +490,13 @@ func (s *Server) mintKMS(w http.ResponseWriter, r *http.Request, o *observation,
 	refuseInput(last.Error())
 }
 
+// heldBucket is a held key's rate bucket, per certificate: the reference in lower case (its scheme, vault and key
+// as they compare), the certificate's thumbprint. Shared by every caller: one holder of use may drain it (a limit
+// of the key, by design).
+func heldBucket(ref unwrap.Ref, cert []byte) string {
+	return "key\x00" + strings.ToLower(ref.String()) + "\x00" + unwrap.Thumbprint(cert)
+}
+
 // ekmTries bounds the versions an EKM mint tries, newest first.
 const ekmTries = 5
 
@@ -491,6 +548,10 @@ func (s *Server) mintEKM(w http.ResponseWriter, r *http.Request, o *observation,
 			}
 			if tried[v.ID] {
 				continue
+			}
+			// every vault call costs a token of the key's bucket: the first was taken above, each next one here
+			if len(tried) > 0 && !s.rateLimited(w, r, o, bucket) {
+				return
 			}
 			tried[v.ID] = true
 			value, err := unwrap.UnwrapAsGiven(v.Public.Size(), input, func(ct []byte) ([]byte, error) {

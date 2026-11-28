@@ -148,7 +148,7 @@ func backupSecret(ref string, certs, thumbprints []string) string {
 }
 
 func mintBodyOf(param, input, thumbprint string, padding ...string) string {
-	body := map[string]any{"param": param, "input": input}
+	body := map[string]any{"param": param, "operation": "unwrap", "input": input}
 	ctx := map[string]string{}
 	if thumbprint != "" {
 		ctx["thumbprint"] = thumbprint
@@ -214,16 +214,16 @@ func TestKeyRecord(t *testing.T) {
 	} {
 		r := f.do("PUT", "/v1/secrets/backup", f.admin, c.body)
 		if r.status != 422 || r.problemType(t) != "invalid_secret" || !strings.Contains(r.json(t)["detail"].(string), c.says) {
-			t.Fatalf("%s: %d %s", name, r.status, r.body)
+			t.Fatalf("%s: %d %s", name, r.status, r.brief())
 		}
 		if strings.Contains(string(r.body), "MII") {
-			t.Fatalf("%s: a refusal names a value: %s", name, r.body)
+			t.Fatalf("%s: a refusal names a value: %s", name, r.brief())
 		}
 	}
 	src.down = true
 	reads := src.reads
 	if r := f.do("PUT", "/v1/secrets/by-ref", f.admin, keyRecord("ref+test://k3072")); r.status != 201 || src.reads != reads {
-		t.Fatalf("a reference at the write, not read: %d %s (%d reads)", r.status, r.body, src.reads-reads)
+		t.Fatalf("a reference at the write, not read: %d %s (%d reads)", r.status, r.brief(), src.reads-reads)
 	}
 	src.down = false
 	f.do("DELETE", "/v1/secrets/by-ref", f.admin, "")
@@ -236,7 +236,7 @@ func TestKeyRecord(t *testing.T) {
 	}
 	r := f.do("PUT", "/v1/secrets/backup", f.admin, keyRecord(k2048.PEM, "ref+test://k3072"))
 	if r.status != 201 || !redacted() {
-		t.Fatalf("the record: %d %s", r.status, r.body)
+		t.Fatalf("the record: %d %s", r.status, r.brief())
 	}
 	// never served
 	if r := f.do("GET", "/v1/secrets/backup", f.admin, ""); r.status != 404 {
@@ -250,17 +250,17 @@ func TestKeyRecord(t *testing.T) {
 	}
 	if r := f.do("PUT", "/v1/secrets/backup/grants/a", f.admin, `{"principal":"role:analysts","verbs":["use"]}`); r.status != 422 ||
 		!strings.Contains(string(r.body), "granted to no one") {
-		t.Fatalf("a key record granted: %d %s", r.status, r.body)
+		t.Fatalf("a key record granted: %d %s", r.status, r.brief())
 	}
 	// a replace never changes a type into or out of the service's own: a granted secret made a key record keeping
 	// its grants, or a key record made servable to read its keys
 	f.do("PUT", "/v1/secrets/lake", f.admin, s3Secret)
 	f.do("PUT", "/v1/secrets/lake/grants/a", f.admin, `{"principal":"role:analysts","verbs":["use"]}`)
 	if r := f.do("PUT", "/v1/secrets/lake", f.admin, keyRecord(k2048.PEM)); r.status != 422 || r.problemType(t) != "invalid_secret" {
-		t.Fatalf("a secret replaced by a key record: %d %s", r.status, r.body)
+		t.Fatalf("a secret replaced by a key record: %d %s", r.status, r.brief())
 	}
 	if r := f.do("PUT", "/v1/secrets/backup", f.admin, s3Secret); r.status != 422 || r.problemType(t) != "invalid_secret" {
-		t.Fatalf("a key record replaced by a secret: %d %s", r.status, r.body)
+		t.Fatalf("a key record replaced by a secret: %d %s", r.status, r.brief())
 	}
 	if _, err := f.srv.store.Update(context.Background(), "svc", func(*state.Secret) (*state.Secret, error) {
 		return &state.Secret{Name: "svc", Type: "tresor_service_login", Version: 1}, nil
@@ -269,13 +269,13 @@ func TestKeyRecord(t *testing.T) {
 	}
 	for name, body := range map[string]string{"a login made a key record": keyRecord(k2048.PEM), "a login made a secret": s3Secret} {
 		if r := f.do("PUT", "/v1/secrets/svc", f.admin, body); r.status != 422 {
-			t.Fatalf("%s: %d %s", name, r.status, r.body)
+			t.Fatalf("%s: %d %s", name, r.status, r.brief())
 		}
 	}
 	// the console's shape names its keys, never shows them
 	shape := f.do("GET", "/admin/v1/secrets/backup/shape?values=1", f.admin, "")
 	if shape.status != 200 || strings.Contains(string(shape.body), "MII") || !strings.Contains(string(shape.body), `"redacted":true`) {
-		t.Fatalf("the shape: %d %s", shape.status, shape.body)
+		t.Fatalf("the shape: %d %s", shape.status, shape.brief())
 	}
 	// its edit: a key added, checked as at the PUT
 	k4096 := syntheticKey(t, "4096")
@@ -284,15 +284,15 @@ func TestKeyRecord(t *testing.T) {
 		return string(raw)
 	}
 	if r := f.do("PATCH", "/admin/v1/secrets/backup/params", f.admin, set(k2048.PEM, "x"), "If-Match", `"1"`); r.status != 422 {
-		t.Fatalf("the console's edit with a bad key: %d %s", r.status, r.body)
+		t.Fatalf("the console's edit with a bad key: %d %s", r.status, r.brief())
 	}
 	if r := f.do("PATCH", "/admin/v1/secrets/backup/params", f.admin, set(k2048.PEM, k4096.PEM), "If-Match", `"1"`); r.status != 200 ||
 		!redacted() {
-		t.Fatalf("the console's edit: %d %s", r.status, r.body)
+		t.Fatalf("the console's edit: %d %s", r.status, r.brief())
 	}
 	// deleted, annotated as a secret is
 	if r := f.do("PATCH", "/v1/secrets/backup", f.admin, `{"comment":"SQL Server's backup keys"}`); r.status != 200 {
-		t.Fatalf("annotated: %d %s", r.status, r.body)
+		t.Fatalf("annotated: %d %s", r.status, r.brief())
 	}
 	for _, secret := range []string{k2048.PEM[40:80], k4096.PEM[40:80]} {
 		if strings.Contains(f.logs.String(), secret) {
@@ -310,7 +310,7 @@ func TestMintUnwrap(t *testing.T) {
 	buf := audited(f, audit.All)
 	k2048, k3072, k4096 := syntheticKey(t, "2048"), syntheticKey(t, "3072"), syntheticKey(t, "4096")
 	if r := f.do("PUT", "/v1/secrets/backup", f.admin, keyRecord(k2048.PEM, k3072.PEM)); r.status != 201 {
-		t.Fatalf("the key record: %d %s", r.status, r.body)
+		t.Fatalf("the key record: %d %s", r.status, r.brief())
 	}
 	f.do("PUT", "/v1/secrets/lake", f.admin, s3Secret)
 	if _, err := f.srv.store.Update(context.Background(), "svc", func(*state.Secret) (*state.Secret, error) {
@@ -333,12 +333,12 @@ func TestMintUnwrap(t *testing.T) {
 	} {
 		r := f.do("PUT", "/v1/secrets/restore", f.admin, c.body)
 		if r.status != 422 || r.problemType(t) != "invalid_secret" || !strings.Contains(r.json(t)["detail"].(string), c.says) {
-			t.Fatalf("%s: %d %s", name, r.status, r.body)
+			t.Fatalf("%s: %d %s", name, r.status, r.brief())
 		}
 	}
 	// the service refuses no value: "computed" is a string like any, in any param (the owner, 2026-11-28)
 	if r := f.do("PUT", "/v1/secrets/plain", f.admin, `{"type":"mssql_backup_key","params":{"unwrap":"computed"}}`); r.status != 201 {
-		t.Fatalf("a value that reads computed: %d %s", r.status, r.body)
+		t.Fatalf("a value that reads computed: %d %s", r.status, r.brief())
 	}
 	if plain, err := f.srv.store.Get(context.Background(), "plain"); err != nil || string(plain.Params["unwrap"]) != `"computed"` {
 		t.Fatalf("stored as written: %v", err)
@@ -346,7 +346,7 @@ func TestMintUnwrap(t *testing.T) {
 	f.do("DELETE", "/v1/secrets/plain", f.admin, "")
 	if r := f.do("PUT", "/v1/secrets/restore", f.admin, backupSecret("mint+unwrap://key/backup", both,
 		[]string{strings.ToLower(k2048.Thumbprint), k3072.Thumbprint})); r.status != 201 {
-		t.Fatalf("the secret: %d %s", r.status, r.body)
+		t.Fatalf("the secret: %d %s", r.status, r.brief())
 	}
 	f.do("PUT", "/v1/secrets/restore/grants/a", f.admin, `{"principal":"role:analysts","verbs":["use"]}`)
 	// values as given: a certificate no key holds, thumbprints not theirs, no certificate - each stored, the mint's 422
@@ -356,14 +356,14 @@ func TestMintUnwrap(t *testing.T) {
 		"no certificate":         `{"type":"mssql_backup_key","params":{"unwrap":"mint+unwrap://key/backup"}}`,
 	} {
 		if r := f.do("PUT", "/v1/secrets/given", f.admin, body); r.status != 201 && r.status != 200 {
-			t.Fatalf("%s: %d %s", name, r.status, r.body)
+			t.Fatalf("%s: %d %s", name, r.status, r.brief())
 		}
 		f.do("PUT", "/v1/secrets/given/grants/a", f.admin, `{"principal":"role:analysts","verbs":["use"]}`)
 		for _, input := range []string{v4096.input(t), v2048.input(t)} {
 			if r := f.do("POST", "/v1/secrets/given/mint", f.alice, mintBodyOf("unwrap", input, "")); r.status != 422 ||
 				r.json(t)["detail"] != invalidInput {
 				if !(name == "thumbprints not theirs" && r.status == 200) { // the thumbprints are not what chooses
-					t.Fatalf("%s: %d %s", name, r.status, r.body)
+					t.Fatalf("%s: %d %s", name, r.status, r.brief())
 				}
 			}
 		}
@@ -394,13 +394,13 @@ func TestMintUnwrap(t *testing.T) {
 		r := f.do("POST", "/v1/secrets/restore/mint", f.alice, mintBodyOf("unwrap", c.v.input(t), c.thumbprint, c.padding...))
 		if r.status != 200 || r.json(t)["value"] != c.v.value(t) || r.json(t)["cache_ttl"] != float64(300) ||
 			r.header.Get("Cache-Control") != "no-store" {
-			t.Fatalf("%s (thumbprint %q): %d %s", c.v.Name, c.thumbprint, r.status, r.body)
+			t.Fatalf("%s (thumbprint %q): %d %s", c.v.Name, c.thumbprint, r.status, r.brief())
 		}
 	}
 	// no thumbprint: the certificates of the input's size in turn (tresor specs/050)
 	if r := f.do("POST", "/v1/secrets/restore/mint", f.alice, mintBodyOf("unwrap", v2048.input(t), "")); r.status != 200 ||
 		r.json(t)["value"] != v2048.value(t) {
-		t.Fatalf("no thumbprint, two certificates: %d %s", r.status, r.body)
+		t.Fatalf("no thumbprint, two certificates: %d %s", r.status, r.brief())
 	}
 	// one answer for whatever does not compute
 	tampered, _ := hex.DecodeString(v2048.Wrapped)
@@ -413,19 +413,19 @@ func TestMintUnwrap(t *testing.T) {
 		"tampered":                 mintBodyOf("unwrap", base64.StdEncoding.EncodeToString(tampered), v2048.Thumbprint),
 		"OAEP's input, v1.5 asked": mintBodyOf("unwrap", v2048.input(t), v2048.Thumbprint, "pkcs1v15"),
 		"an unknown padding":       mintBodyOf("unwrap", v2048.input(t), v2048.Thumbprint, "rsa1_5"),
-		"a padding not text":       `{"param":"unwrap","input":"` + v2048.input(t) + `","context":{"thumbprint":"` + v2048.Thumbprint + `","padding":1}}`,
+		"a padding not text":       `{"param":"unwrap","operation":"unwrap","input":"` + v2048.input(t) + `","context":{"thumbprint":"` + v2048.Thumbprint + `","padding":1}}`,
 		"not base64":               mintBodyOf("unwrap", "%%%", ""),
 		"unpadded":                 mintBodyOf("unwrap", strings.TrimRight(base64.StdEncoding.EncodeToString(make([]byte, 256)), "="), ""),
 		"too large":                mintBodyOf("unwrap", base64.StdEncoding.EncodeToString(make([]byte, 600)), ""),
 		"empty":                    mintBodyOf("unwrap", "", ""),
 		"not a body":               `[1]`,
-		"a context of numbers":     `{"param":"unwrap","input":"` + v2048.input(t) + `","context":{"thumbprint":1}}`,
+		"a context of numbers":     `{"param":"unwrap","operation":"unwrap","input":"` + v2048.input(t) + `","context":{"thumbprint":1}}`,
 		"no param":                 `{"input":"` + v2048.input(t) + `"}`,
-		"an input not a string":    `{"param":"unwrap","input":1}`,
+		"an input not a string":    `{"param":"unwrap","operation":"unwrap","input":1}`,
 	} {
 		r := f.do("POST", "/v1/secrets/restore/mint", f.alice, body)
 		if r.status != 422 || r.problemType(t) != "invalid_input" || r.json(t)["detail"] != invalidInput {
-			t.Fatalf("%s: %d %s", name, r.status, r.body)
+			t.Fatalf("%s: %d %s", name, r.status, r.brief())
 		}
 	}
 	// who: no use is 403 (visible) or 404 (not); a param that is no operation 404
@@ -433,7 +433,7 @@ func TestMintUnwrap(t *testing.T) {
 		t.Fatalf("invisible: %d", r.status)
 	}
 	if r := f.do("POST", "/v1/secrets/restore/mint", f.admin, mintBodyOf("unwrap", v2048.input(t), "")); r.status != 403 || r.problemType(t) != "no_verb" {
-		t.Fatalf("no use: %d %s", r.status, r.body)
+		t.Fatalf("no use: %d %s", r.status, r.brief())
 	}
 	if r := f.do("POST", "/v1/secrets/restore/mint", f.alice, mintBodyOf("certificates", v2048.input(t), "")); r.status != 404 {
 		t.Fatalf("not an operation: %d", r.status)
@@ -484,25 +484,25 @@ func TestMintKeyWriterUpdate(t *testing.T) {
 	}})
 	k := syntheticKey(t, "2048")
 	if r := f.do("PUT", "/v1/secrets/backup", f.admin, keyRecord(k.PEM)); r.status != 201 {
-		t.Fatalf("the key record: %d %s", r.status, r.body)
+		t.Fatalf("the key record: %d %s", r.status, r.brief())
 	}
 	creator := f.idp.Service(t, "duckdb-secrets", "creator")
 	grant, gr := f.grantFor(creator, f.admin)
 	if grant == "" {
-		t.Fatalf("the creator's grant: %d %s", gr.status, gr.body)
+		t.Fatalf("the creator's grant: %d %s", gr.status, gr.brief())
 	}
 	r := f.do("PUT", "/v1/secrets/restore", creator, backupSecret("mint+unwrap://key/backup", []string{b64(k)}, nil), "Delegation", grant)
 	if r.status != 422 || r.problemType(t) != "invalid_secret" || !strings.Contains(r.json(t)["detail"].(string), `holds no update on the tresor_unwrap_key "backup"`) {
-		t.Fatalf("a writer with create, no update: %d %s", r.status, r.body)
+		t.Fatalf("a writer with create, no update: %d %s", r.status, r.brief())
 	}
 	// the same secret with no operation: created (create is what it holds)
 	if r := f.do("PUT", "/v1/secrets/lake", creator, s3Secret, "Delegation", grant); r.status != 201 {
-		t.Fatalf("the creator's plain secret: %d %s", r.status, r.body)
+		t.Fatalf("the creator's plain secret: %d %s", r.status, r.brief())
 	}
 	node := f.idp.Service(t, "duckdb-secrets", "admin-node")
 	grant, _ = f.grantFor(node, f.admin)
 	if r := f.do("PUT", "/v1/secrets/restore", node, backupSecret("mint+unwrap://key/backup", []string{b64(k)}, nil), "Delegation", grant); r.status != 201 {
-		t.Fatalf("an administrator's server, with update: %d %s", r.status, r.body)
+		t.Fatalf("an administrator's server, with update: %d %s", r.status, r.brief())
 	}
 }
 
@@ -523,12 +523,12 @@ func TestMintV15(t *testing.T) {
 		// by a key record (both keys in one), and by a reference whose value holds both PEMs one after the other
 		src.values["sql-"+ver] = enc.PEM + tde.PEM
 		if r := f.do("PUT", "/v1/secrets/keys-"+ver, f.admin, keyRecord(enc.PEM, tde.PEM)); r.status != 201 {
-			t.Fatalf("%s's key record: %d %s", ver, r.status, r.body)
+			t.Fatalf("%s's key record: %d %s", ver, r.status, r.brief())
 		}
 		certs, tps := []string{b64(enc), b64(tde)}, []string{enc.Thumbprint, tde.Thumbprint}
 		for name, ref := range map[string]string{"rec-" + ver: "mint+unwrap://key/keys-" + ver, "ref-" + ver: "mint+unwrap://ref+test://sql-" + ver} {
 			if r := f.do("PUT", "/v1/secrets/"+name, f.admin, backupSecret(ref, certs, tps)); r.status != 201 {
-				t.Fatalf("%s: %d %s", name, r.status, r.body)
+				t.Fatalf("%s: %d %s", name, r.status, r.brief())
 			}
 			f.do("PUT", "/v1/secrets/"+name+"/grants/a", f.admin, `{"principal":"role:analysts","verbs":["use"]}`)
 		}
@@ -556,7 +556,7 @@ func TestMintV15(t *testing.T) {
 		}{{v.thumbprint, nil}, {v.thumbprint, []string{"pkcs1v15"}}, {"", nil}} { // none: each key in turn
 			r := f.do("POST", "/v1/secrets/"+v.secret+"/mint", f.alice, mintBodyOf("unwrap", enc(v.wrapped), c.thumbprint, c.padding...))
 			if r.status != 200 || r.json(t)["value"] != enc(v.blob) {
-				t.Fatalf("%s through %s (%v): %d %s", v.name, v.secret, c, r.status, r.body)
+				t.Fatalf("%s through %s (%v): %d %s", v.name, v.secret, c, r.status, r.brief())
 			}
 		}
 		tampered := slices.Clone(v.wrapped)
@@ -569,7 +569,7 @@ func TestMintV15(t *testing.T) {
 		} {
 			r := f.do("POST", "/v1/secrets/"+v.secret+"/mint", f.alice, body)
 			if r.status != 422 || r.problemType(t) != "invalid_input" || r.json(t)["detail"] != invalidInput {
-				t.Fatalf("%s through %s, %s: %d %s", v.name, v.secret, name, r.status, r.body)
+				t.Fatalf("%s through %s, %s: %d %s", v.name, v.secret, name, r.status, r.brief())
 			}
 		}
 		f.srv.mintLimit = mintLimiter{} // the vectors are more than a burst
@@ -599,7 +599,7 @@ func TestMintByReference(t *testing.T) {
 	} {
 		r := f.do("PUT", "/v1/secrets/restore", f.admin, backupSecret(ref, cert, nil))
 		if r.status != 422 || !strings.Contains(r.json(t)["detail"].(string), "does not admit") {
-			t.Fatalf("%s: %d %s", name, r.status, r.body)
+			t.Fatalf("%s: %d %s", name, r.status, r.brief())
 		}
 	}
 	// what the reference holds is read at the mint, not at the write: no value, not a key, another key - stored,
@@ -611,12 +611,12 @@ func TestMintByReference(t *testing.T) {
 	}{"no value": {"gone", 503}, "not a key": {"bad", 500}, "another key": {"k2048", 422}} {
 		secret := "w-" + c.ref
 		if r := f.do("PUT", "/v1/secrets/"+secret, f.admin, backupSecret("mint+unwrap://ref+test://"+c.ref, cert, nil)); r.status != 201 {
-			t.Fatalf("%s at the write: %d %s", name, r.status, r.body)
+			t.Fatalf("%s at the write: %d %s", name, r.status, r.brief())
 		}
 		f.do("PUT", "/v1/secrets/"+secret+"/grants/a", f.admin, `{"principal":"role:analysts","verbs":["use"]}`)
 		defer func(secret string, status int) {
 			if r := f.do("POST", "/v1/secrets/"+secret+"/mint", f.alice, mintBodyOf("unwrap", base64.StdEncoding.EncodeToString(make([]byte, 128)), "")); r.status != status {
-				t.Errorf("%s at the mint: %d %s", secret, r.status, r.body)
+				t.Errorf("%s at the mint: %d %s", secret, r.status, r.brief())
 			}
 		}(secret, c.status)
 	}
@@ -624,7 +624,7 @@ func TestMintByReference(t *testing.T) {
 		t.Fatalf("%d reads at a write", src.reads-reads)
 	}
 	if r := f.do("PUT", "/v1/secrets/restore", f.admin, backupSecret("mint+unwrap://ref+test://k1024", cert, nil)); r.status != 201 {
-		t.Fatalf("the secret: %d %s", r.status, r.body)
+		t.Fatalf("the secret: %d %s", r.status, r.brief())
 	}
 	f.do("PUT", "/v1/secrets/restore/grants/a", f.admin, `{"principal":"role:analysts","verbs":["use"]}`)
 	blob := append([]byte{0x08, 0x02, 0, 0, 0x03, 0x66, 0, 0, 24, 0, 0, 0}, make([]byte, 32)...)
@@ -638,22 +638,22 @@ func TestMintByReference(t *testing.T) {
 	reads = src.reads
 	r := f.do("POST", "/v1/secrets/restore/mint", f.alice, mintBodyOf("unwrap", input, ""))
 	if r.status != 200 || r.json(t)["value"] != base64.StdEncoding.EncodeToString(blob) || src.reads != reads+1 {
-		t.Fatalf("a 1024-bit key's v1.5 mint: %d %s (%d reads)", r.status, r.body, src.reads-reads)
+		t.Fatalf("a 1024-bit key's v1.5 mint: %d %s (%d reads)", r.status, r.brief(), src.reads-reads)
 	}
 	src.down = true
 	if r := f.do("POST", "/v1/secrets/restore/mint", f.alice, mintBodyOf("unwrap", input, "")); r.status != 503 ||
 		r.problemType(t) != "service_unavailable" {
-		t.Fatalf("the source down: %d %s", r.status, r.body)
+		t.Fatalf("the source down: %d %s", r.status, r.brief())
 	}
 	src.down = false
 	src.values["k1024"] = k2048.PEM // replaced in the vault by another key
 	if r := f.do("POST", "/v1/secrets/restore/mint", f.alice, mintBodyOf("unwrap", input, "")); r.status != 422 ||
 		r.problemType(t) != "invalid_input" {
-		t.Fatalf("the value no longer the certificate's key: %d %s", r.status, r.body)
+		t.Fatalf("the value no longer the certificate's key: %d %s", r.status, r.brief())
 	}
 	src.values["k1024"] = "no key"
 	if r := f.do("POST", "/v1/secrets/restore/mint", f.alice, mintBodyOf("unwrap", input, "")); r.status != 500 {
-		t.Fatalf("the value no longer a key: %d %s", r.status, r.body)
+		t.Fatalf("the value no longer a key: %d %s", r.status, r.brief())
 	}
 	if strings.Contains(f.logs.String(), k1024.PEM[40:80]) {
 		t.Fatal("a key reached the log")
@@ -686,12 +686,12 @@ func TestMintRateLimit(t *testing.T) {
 	for i := range 2 {
 		r := f.do("POST", "/v1/secrets/restore/mint", f.alice, mintBodyOf("unwrap", v.input(t), ""))
 		if _, has := r.json(t)["cache_ttl"]; r.status != 200 || has {
-			t.Fatalf("mint %d: %d %s", i, r.status, r.body)
+			t.Fatalf("mint %d: %d %s", i, r.status, r.brief())
 		}
 	}
 	r := f.do("POST", "/v1/secrets/restore/mint", f.alice, mintBodyOf("unwrap", v.input(t), ""))
 	if r.status != 429 || r.problemType(t) != "rate_limited" || r.header.Get("Retry-After") != "1" {
-		t.Fatalf("past the burst: %d %s %q", r.status, r.body, r.header.Get("Retry-After"))
+		t.Fatalf("past the burst: %d %s %q", r.status, r.brief(), r.header.Get("Retry-After"))
 	}
 	if find(events(t, buf), audit.KindMint, "rate_limited", "restore") == nil {
 		t.Fatal("a rate-limited mint's event")
@@ -710,7 +710,7 @@ func TestMintRateLimit(t *testing.T) {
 	g2, _ := f.grantFor(node, f.carol)
 	for i, grant := range []string{g, g2} {
 		if r := f.do("POST", "/v1/secrets/restore/mint", node, mintBodyOf("unwrap", v.input(t), ""), "Delegation", grant); r.status != 200 {
-			t.Fatalf("under grant %d: %d %s", i, r.status, r.body)
+			t.Fatalf("under grant %d: %d %s", i, r.status, r.brief())
 		}
 	}
 	var keys []string
@@ -734,7 +734,7 @@ func TestMintRateLimit(t *testing.T) {
 	// revoked: the node's use gone, its next mint refused
 	f.do("DELETE", "/v1/secrets/restore/grants/n", f.admin, "")
 	if r := f.do("POST", "/v1/secrets/restore/mint", node, mintBodyOf("unwrap", v.input(t), ""), "Delegation", g); r.status != 404 && r.status != 403 {
-		t.Fatalf("revoked: %d %s", r.status, r.body)
+		t.Fatalf("revoked: %d %s", r.status, r.brief())
 	}
 }
 
@@ -769,7 +769,7 @@ func TestMintServiceErrors(t *testing.T) {
 	src.values["k3072"] = k3072.PEM
 	f.do("PUT", "/v1/secrets/backup", f.admin, keyRecord(k2048.PEM, "ref+test://k3072"))
 	if r := f.do("PUT", "/v1/secrets/restore", f.admin, backupSecret("mint+unwrap://key/backup", []string{b64(k2048), b64(k3072)}, nil)); r.status != 201 {
-		t.Fatalf("the secret: %d %s", r.status, r.body)
+		t.Fatalf("the secret: %d %s", r.status, r.brief())
 	}
 	f.do("PUT", "/v1/secrets/restore/grants/a", f.admin, `{"principal":"role:analysts","verbs":["use"]}`)
 	v := mintVectors(t)["rsa3072_aes_256"]
@@ -778,23 +778,25 @@ func TestMintServiceErrors(t *testing.T) {
 		return f.do("POST", "/v1/secrets/restore/mint", f.alice, mintBodyOf("unwrap", v.input(t), k3072.Thumbprint))
 	}
 	if r := mint(); r.status != 200 {
-		t.Fatalf("by the record's reference: %d %s", r.status, r.body)
+		t.Fatalf("by the record's reference: %d %s", r.status, r.brief())
 	}
 	src.down = true
 	if r := mint(); r.status != 503 || r.problemType(t) != "service_unavailable" {
-		t.Fatalf("the record's reference down: %d %s", r.status, r.body)
+		t.Fatalf("the record's reference down: %d %s", r.status, r.brief())
 	}
 	src.down = false
 	f.do("PUT", "/v1/secrets/backup", f.admin, keyRecord(k2048.PEM))
 	if r := mint(); r.status != 422 || r.problemType(t) != "invalid_input" {
-		t.Fatalf("the certificate's key gone from the record: %d %s", r.status, r.body)
+		t.Fatalf("the certificate's key gone from the record: %d %s", r.status, r.brief())
 	}
 	f.do("DELETE", "/v1/secrets/backup", f.admin, "")
 	if r := mint(); r.status != 500 || r.problemType(t) != "service_error" {
-		t.Fatalf("the record deleted: %d %s", r.status, r.body)
+		t.Fatalf("the record deleted: %d %s", r.status, r.brief())
 	}
 	f.do("PUT", "/v1/secrets/backup", f.admin, s3Secret)
 	if r := mint(); r.status != 500 || r.problemType(t) != "service_error" {
-		t.Fatalf("the record replaced by a secret: %d %s", r.status, r.body)
+		t.Fatalf("the record replaced by a secret: %d %s", r.status, r.brief())
 	}
 }
+
+func b64bytes(b []byte) string { return base64.StdEncoding.EncodeToString(b) }

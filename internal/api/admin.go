@@ -310,6 +310,8 @@ func (s *Server) adminShape(w http.ResponseWriter, r *http.Request) {
 		"params": params}
 	if kind == "secret" {
 		body["type"], body["provider"] = sec.Type, sec.Provider
+		// the descriptor too: a record never listed (a service login, a key record) is opened by its name
+		body["descriptor"] = descriptor(sec, s.policy.Verbs(callerOf(r), sec))
 	}
 	w.Header().Set("ETag", strconv.Quote(strconv.FormatInt(sec.Version, 10)))
 	writeJSON(w, http.StatusOK, body)

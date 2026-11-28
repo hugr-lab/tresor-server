@@ -52,7 +52,7 @@ func TestMintEKM(t *testing.T) {
 
 	lists, _ := v.Counts()
 	if r := f.do("PUT", "/v1/secrets/ekm", f.admin, ekmSecret(ref, tp)); r.status != 201 {
-		t.Fatalf("the EKM secret: %d %s", r.status, r.body)
+		t.Fatalf("the EKM secret: %d %s", r.status, r.brief())
 	}
 	if now, _ := v.Counts(); now != lists {
 		t.Fatal("the vault read at a write")
@@ -61,7 +61,7 @@ func TestMintEKM(t *testing.T) {
 	_, ops := v.Counts()
 	r := f.do("POST", "/v1/secrets/ekm/mint", f.alice, mintBodyOf("unwrap", input, strings.ToLower(tp)))
 	if r.status != 200 || r.json(t)["value"] != value {
-		t.Fatalf("the EKM mint: %d %s", r.status, r.body)
+		t.Fatalf("the EKM mint: %d %s", r.status, r.brief())
 	}
 	if _, now := v.Counts(); now-ops != 2 { // the newer version first, then the right one
 		t.Fatalf("%d decryptions, 2 expected", now-ops)
@@ -73,7 +73,7 @@ func TestMintEKM(t *testing.T) {
 	// the version that answered is tried first now; no thumbprint with one: its own
 	_, ops = v.Counts()
 	if r := f.do("POST", "/v1/secrets/ekm/mint", f.alice, mintBodyOf("unwrap", input, "")); r.status != 200 || r.json(t)["value"] != value {
-		t.Fatalf("the second mint: %d %s", r.status, r.body)
+		t.Fatalf("the second mint: %d %s", r.status, r.brief())
 	}
 	if _, now := v.Counts(); now-ops != 1 {
 		t.Fatalf("%d decryptions for a remembered version", now-ops)
@@ -100,7 +100,7 @@ func TestMintEKM(t *testing.T) {
 		f.srv.mintLimit = mintLimiter{}
 		r := f.do("POST", "/v1/secrets/ekm/mint", f.alice, c.body)
 		if r.status != 422 || r.json(t)["detail"] != invalidInput {
-			t.Fatalf("%s: %d %s", name, r.status, r.body)
+			t.Fatalf("%s: %d %s", name, r.status, r.brief())
 		}
 		if _, now := v.Counts(); !c.calls && now != ops {
 			t.Fatalf("%s: the vault called", name)
@@ -111,10 +111,10 @@ func TestMintEKM(t *testing.T) {
 	f.do("PUT", "/v1/secrets/ekm2", f.admin, ekmSecret(ref, tp, tp2))
 	f.do("PUT", "/v1/secrets/ekm2/grants/a", f.admin, `{"principal":"role:analysts","verbs":["use"]}`)
 	if r := f.do("POST", "/v1/secrets/ekm2/mint", f.alice, mintBodyOf("unwrap", input, "")); r.status != 422 {
-		t.Fatalf("no thumbprint, two: %d %s", r.status, r.body)
+		t.Fatalf("no thumbprint, two: %d %s", r.status, r.brief())
 	}
 	if r := f.do("POST", "/v1/secrets/ekm2/mint", f.alice, mintBodyOf("unwrap", input, tp)); r.status != 200 {
-		t.Fatalf("by its thumbprint: %d %s", r.status, r.body)
+		t.Fatalf("by its thumbprint: %d %s", r.status, r.brief())
 	}
 	// at most five versions are tried: five newer that do not decrypt hide the right one
 	for range 5 {
@@ -124,10 +124,20 @@ func TestMintEKM(t *testing.T) {
 	f.srv.ekmAnswered = ekmMemory{}
 	_, ops = v.Counts()
 	if r := f.do("POST", "/v1/secrets/ekm2/mint", f.alice, mintBodyOf("unwrap", input, tp2)); r.status != 422 {
-		t.Fatalf("past five versions: %d %s", r.status, r.body)
+		t.Fatalf("past five versions: %d %s", r.status, r.brief())
 	}
 	if _, now := v.Counts(); now-ops != 5 {
 		t.Fatalf("%d decryptions, at most 5", now-ops)
+	}
+	// every vault call costs a token of the key's bucket: two versions to try, a burst of one - the second is 429
+	f.srv.cfg.Mint.Burst = 1
+	f.srv.mintLimit, f.srv.ekmAnswered = mintLimiter{}, ekmMemory{}
+	_, ops = v.Counts()
+	if r := f.do("POST", "/v1/secrets/ekm2/mint", f.alice, mintBodyOf("unwrap", input, tp)); r.status != 429 {
+		t.Fatalf("a second vault call past the burst: %d", r.status)
+	}
+	if _, now := v.Counts(); now-ops != 1 {
+		t.Fatalf("%d decryptions for one token", now-ops)
 	}
 	for _, secret := range []string{input, value} {
 		if strings.Contains(buf.String(), secret) || strings.Contains(f.logs.String(), secret) {

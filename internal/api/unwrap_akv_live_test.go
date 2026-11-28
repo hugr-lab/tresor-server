@@ -95,9 +95,9 @@ func TestLiveMintAzureKeyVault(t *testing.T) {
 	}
 
 	r := f.do("PUT", "/v1/secrets/restore", f.admin, backupSecret(ref+"/0123456789abcdef0123456789abcdef", []string{cert(enc)}, nil))
-	step("a reference with a version is refused", r.status == 422 && strings.Contains(string(r.body), "no version"), r.status)
+	step("a reference with a version is refused", r.status == 422 && strings.Contains(r.brief(), "no version"), r.status)
 	r = f.do("PUT", "/v1/secrets/restore", f.admin, backupSecret(ref, []string{cert(enc), cert(tde)}, []string{enc.Thumbprint, tde.Thumbprint}))
-	step("the secret written: both certificates are versions of "+ref, r.status == 201, r.status, string(r.body))
+	step("the secret written: both certificates are versions of "+ref, r.status == 201, r.status, r.brief())
 	if r.status != 201 {
 		t.FailNow()
 	}

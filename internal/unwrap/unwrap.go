@@ -56,15 +56,12 @@ func textOf(raw json.RawMessage) (string, bool) {
 	return "", false
 }
 
-// Param is the protocol's one operation's param (tresor specs/048): computed when its value is the reference to the
-// operation of its own name, mint+unwrap://... (tresor specs/050).
-const Param = "unwrap"
-
-// IsOperation says whether a param is an operation: the param unwrap, its value a mint+unwrap:// reference -
-// served as stored (the reference, never a key), computed by a mint.
+// IsOperation says whether a param, of any name, is computed (tresor specs/050): its value (a string, or a typed
+// VARCHAR's) the reference to its operation, mint+unwrap://... - served as stored (the reference, never a key),
+// computed by a mint that names the operation.
 func IsOperation(name string, raw json.RawMessage) bool {
 	text, ok := textOf(raw)
-	return ok && name == Param && strings.HasPrefix(text, RefPrefix)
+	return ok && strings.HasPrefix(text, RefPrefix)
 }
 
 // Operations are the params of a secret served by a mint, each with its reference.
