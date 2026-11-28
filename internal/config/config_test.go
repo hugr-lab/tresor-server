@@ -869,7 +869,7 @@ func TestIgnoreRolesPatterns(t *testing.T) {
 	}
 }
 
-// spec 039: mint's bounds and their defaults, public params over the built-in ones
+// spec 039: mint's bounds and their defaults; public params only as configured - the service knows no type
 func TestMintAndPublicParams(t *testing.T) {
 	cfg, err := Parse([]byte(good))
 	if err != nil {
@@ -878,8 +878,8 @@ func TestMintAndPublicParams(t *testing.T) {
 	if cfg.Mint.BurstOr() != 64 || cfg.Mint.PerSecondOr() != 8 || cfg.Mint.CacheTTLOr() != 5*time.Minute {
 		t.Fatalf("the defaults: %+v", cfg.Mint)
 	}
-	if p := cfg.PublicParamsOf("MSSQL_BACKUP_KEY"); len(p) != 4 || p[0] != "certificates" {
-		t.Fatalf("the built-in public params: %v", p)
+	if p := cfg.PublicParamsOf("mssql_backup_key"); p != nil {
+		t.Fatalf("public params with none configured: %v", p)
 	}
 	cfg, err = Parse([]byte(good + "mint: {burst: 4, per_second: 1, cache_ttl: 0s}\npublic_params:\n  mssql_backup_key: [thumbprints]\n  postgres: [host, port]\n"))
 	if err != nil {

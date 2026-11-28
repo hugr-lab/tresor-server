@@ -109,7 +109,8 @@ func (v Version) Open() (*rsa.PrivateKey, error) {
 
 // --- a secret's certificates -----------------------------------------------------------------------------------
 
-// The params of a secret an unwrap serves (mssql_backup_key): one certificate or a list, and their thumbprints.
+// The params of a secret an unwrap serves (tresor specs/048, whatever its type): one certificate or a list, and their
+// thumbprints.
 const (
 	SecretCertificate  = "certificate"
 	SecretCertificates = "certificates"

@@ -160,8 +160,10 @@ the mints' audit, by thumbprint, shows which are still read.
 - `unwrap: "mint+unwrap://…"` - an **operation** (in `operations`, never in `params` nor `redact_keys`). At write
   the service refuses: a key not held, a certificate that is no version of it, a thumbprint not its certificate's
   (in order), no certificate; a KMS's reference in phase 1; the client's `computed` marker written back.
-- Public params: built in for `mssql_backup_key` (`certificates`, `thumbprints`, `certificate`, `thumbprint`), and
-  `public_params: {<type>: [..]}` in the configuration for other types (or over the built-in). A public param is
+- Public params: only the operator's, `public_params: {<type>: [..]}` in the configuration (for SQL Server backup
+  keys: `mssql_backup_key: [certificates, thumbprints, certificate, thumbprint]`) - the service knows no secret type
+  (the owner, 2026-11-28: it only stores and gives access); the marker `computed` is refused in the protocol's
+  operation param (`unwrap`) only. A public param is
   never a generated value, a reference, an operation or in `redact_keys` (the redaction taken from the same read).
   A list holds no params (spec 002): for the secrets with public params - and only those - a list opens their
   material to show them, to a caller who holds `use`.

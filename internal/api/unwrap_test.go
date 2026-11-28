@@ -109,6 +109,8 @@ func mintBodyOf(param, input, thumbprint string) string {
 func TestMintUnwrap(t *testing.T) {
 	f := newFixture(t, "")
 	buf := audited(f, audit.All)
+	// the operator's public params (the service knows no type): none without them
+	f.srv.cfg.PublicParams = map[string][]string{"mssql_backup_key": {"certificates", "thumbprints", "certificate", "thumbprint"}}
 	k2048, k3072 := sealedKey(t, f, "backup", "2048"), sealedKey(t, f, "backup", "3072")
 	vs := mintVectors(t)
 	v2048, v3072, v4096 := vs["rsa2048_aes_256"], vs["rsa3072_aes_128"], vs["rsa4096_aes_192"]
@@ -159,6 +161,7 @@ func TestMintUnwrap(t *testing.T) {
 		"no certificate":        `{"type":"mssql_backup_key","params":{"unwrap":"mint+unwrap://key/backup"}}`,
 		"the client's marker":   `{"type":"mssql_backup_key","params":{"unwrap":"computed"}}`,
 		"the marker, typed":     `{"type":"mssql_backup_key","params":{"unwrap":{"type":"VARCHAR","value":"computed"}}}`,
+		"the marker, any type":  `{"type":"s3","params":{"unwrap":"computed"}}`,
 		"nested in a list":      `{"type":"mssql_backup_key","params":{"keys":{"type":"VARCHAR[]","value":["mint+unwrap://key/backup"]},"certificate":"` + b64(k2048) + `"}}`,
 		"a key's name":          `{"type":"mssql_backup_key","params":{"unwrap":"mint+unwrap://key/lake","certificate":"` + b64(k2048) + `"}}`,
 	} {
@@ -166,6 +169,11 @@ func TestMintUnwrap(t *testing.T) {
 			t.Fatalf("%s: %d %s", name, r.status, r.body)
 		}
 	}
+	// the service knows no type: "computed" in another param is a value like any
+	if r := f.do("PUT", "/v1/secrets/plain", f.admin, `{"type":"mssql_backup_key","params":{"comment":"computed"}}`); r.status != 201 {
+		t.Fatalf("a value that reads computed: %d %s", r.status, r.body)
+	}
+	f.do("DELETE", "/v1/secrets/plain", f.admin, "")
 	if r := f.do("PUT", "/v1/secrets/restore", f.admin, backupSecret("mint+unwrap://key/backup", both,
 		[]string{strings.ToLower(k2048.Thumbprint), k3072.Thumbprint})); r.status != 201 {
 		t.Fatalf("the secret: %d %s", r.status, r.body)

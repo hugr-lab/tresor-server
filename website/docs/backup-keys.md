@@ -203,14 +203,19 @@ GRANT … -- use, to the narrow role that restores backups
   an **operation**, served by a mint only. The material names it in `operations` and never carries it in `params`
   (nor in `redact_keys`); tresor shows it as `computed`. Another KMS's reference (`mint+unwrap://aws/…`, `gcp/…`,
   `vault/…`) is refused by this version ("not served by this version"). Writing back the client's `computed`
-  marker is refused.
+  marker into `unwrap` is refused.
 - `certificates` (`VARCHAR[]` of base64 DER) - or one `certificate` - is the **allow-list**: only the key's versions
   whose certificate is one of them serve the secret. At the write each must be a version of the key.
 - `thumbprints` (`VARCHAR[]`, upper-case hex) - or one `thumbprint` - in the same order as the certificates; each
   checked against its certificate.
-- **Public.** `certificates`, `thumbprints` (and `certificate`, `thumbprint`) are in the descriptor's `public` for
-  a caller who holds `use`, so mssql chooses a secret - its longest scope, then the backup's thumbprint - with no
-  material fetched. Other types' public params: [`public_params`](configuration.md#mint-public_params).
+- **Public.** mssql chooses a secret - its longest scope, then the backup's thumbprint - with no material fetched,
+  from the descriptor's `public` (shown to a caller who holds `use`). The service knows no type: name the params in
+  the configuration ([`public_params`](configuration.md#mint-public_params)):
+
+  ```yaml
+  public_params:
+    mssql_backup_key: [certificates, thumbprints, certificate, thumbprint]
+  ```
 
 ## The mint
 

@@ -72,7 +72,7 @@ var errKeyUnavailable = errors.New("the key's source did not answer")
 func (s *Server) checkOperations(ctx context.Context, typ string, params map[string]json.RawMessage, redact []string,
 	memo kmsChecks) ([]string, error) {
 	for k, raw := range params {
-		if text, ok := stringOf(raw); ok && text == computedMarker && (k == "unwrap" || strings.EqualFold(typ, "mssql_backup_key")) {
+		if text, ok := stringOf(raw); ok && text == computedMarker && k == "unwrap" { // the protocol's operation, any type
 			return nil, fmt.Errorf("parameter %q is %q: the marker a client shows for an operation, never stored - "+
 				"write its mint+unwrap:// reference", k, computedMarker)
 		}

@@ -44,8 +44,8 @@ type Config struct {
 	Dynamic Dynamic `yaml:"dynamic"`
 	// Mint is for operations (spec 039; tresor specs/048): POST /v1/secrets/{name}/mint.
 	Mint Mint `yaml:"mint"`
-	// PublicParams are, by a secret's type, the params its descriptor shows (tresor specs/048 `public`): a type
-	// named here takes this list over the built-in one (mssql_backup_key's certificates and thumbprints).
+	// PublicParams are, by a secret's type, the params its descriptor shows (tresor specs/048 `public`): the
+	// operator's - the service knows no type, and shows none without it.
 	PublicParams map[string][]string `yaml:"public_params"`
 	// Store is the reference server's encrypted file: kept only to refuse a config that still has it (an
 	// empty `store:` too: see load)
@@ -188,19 +188,14 @@ func (m Mint) validate() error {
 	return nil
 }
 
-// builtinPublic are the public params by type (spec 039): what a consumer chooses by with no material fetched.
-var builtinPublic = map[string][]string{
-	"mssql_backup_key": {"certificates", "thumbprints", "certificate", "thumbprint"},
-}
-
-// PublicParamsOf are a type's public params: the configuration's for the type, else the built-in ones.
+// PublicParamsOf are a type's public params, as the configuration names them (spec 039): none otherwise.
 func (c *Config) PublicParamsOf(typ string) []string {
 	for t, params := range c.PublicParams {
 		if strings.EqualFold(t, typ) {
 			return params
 		}
 	}
-	return builtinPublic[strings.ToLower(typ)]
+	return nil
 }
 
 // neverServed are the types no descriptor shows: a service login (spec 023), a sealed key (spec 039).

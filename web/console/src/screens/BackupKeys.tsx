@@ -21,8 +21,8 @@ export function BackupKeys() {
     <>
       <PageTitle eyebrow="Administration" title="Backup keys">
         <span className="pb-1 text-muted">
-          SQL Server certificates' private keys, sealed in the service: a backup's key is unwrapped here for whoever may
-          use an <span className="font-mono">mssql_backup_key</span> secret that names them - the private key never leaves the service.
+          Certificates' private keys, sealed in the service: a secret whose <span className="font-mono">unwrap</span> names
+          one is unwrapped here for whoever may use it - the private key never leaves the service.
         </span>
       </PageTitle>
       <ImportForm known={(keys.data ?? []).map((k) => k.name)} onDone={keys.reload} />
