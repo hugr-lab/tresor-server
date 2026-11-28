@@ -209,8 +209,8 @@ func References(ctx context.Context, st state.Store) (map[string][]Referrer, err
 		}
 		names := map[string]bool{}
 		for _, ref := range Operations(sec.Params) {
-			if name, err := ParseRef(ref); err == nil {
-				names[name] = true
+			if parsed, err := ParseRef(ref); err == nil && parsed.Sealed != "" {
+				names[parsed.Sealed] = true
 			}
 		}
 		if len(names) == 0 {

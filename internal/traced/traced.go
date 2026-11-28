@@ -126,7 +126,7 @@ func (w *wrapper) Root(ctx context.Context, kekID string) (root []byte, err erro
 }
 
 // Source traces and counts a reference source's reads.
-func Source(src material.Source) material.Source { return &source{src} }
+func Source(src material.Source) material.Source { return sourceOf(src) }
 
 type source struct{ material.Source }
 
@@ -137,5 +137,37 @@ func (s *source) Resolve(ctx context.Context, ref material.Ref) (value, version 
 	end(sp, err)
 	telemetry.References.Add(ctx, 1, metric.WithAttributes(attribute.String("scheme", s.Scheme()), attribute.String("kind", s.Kind()),
 		attribute.String("outcome", telemetry.Outcome(err))))
+	return
+}
+
+// keySource is a source that unwraps too (spec 039): its listings and decryptions traced, never what they carry.
+type keySource struct {
+	*source
+	keys material.KeySource
+}
+
+// sourceOf is Source: a source that unwraps keeps its key operations, traced.
+func sourceOf(src material.Source) material.Source {
+	if ks, ok := src.(material.KeySource); ok {
+		return &keySource{&source{src}, ks}
+	}
+	return &source{src}
+}
+
+func (s *keySource) ParseKey(where string) (material.KeyRef, error) { return s.keys.ParseKey(where) }
+
+func (s *keySource) KeyVersions(ctx context.Context, ref material.KeyRef, how material.KeyRead) (out []material.KeyVersion, err error) {
+	ctx, sp := span(ctx, "material.key_versions", attribute.String("tresor.scheme", s.Scheme()),
+		attribute.String("tresor.source.kind", s.Kind()), attribute.Int("tresor.read", int(how)))
+	out, err = s.keys.KeyVersions(ctx, ref, how)
+	end(sp, err)
+	return
+}
+
+func (s *keySource) Decrypt(ctx context.Context, ref material.KeyRef, version string, ciphertext []byte) (out []byte, err error) {
+	ctx, sp := span(ctx, "material.decrypt", attribute.String("tresor.scheme", s.Scheme()),
+		attribute.String("tresor.source.kind", s.Kind()))
+	out, err = s.keys.Decrypt(ctx, ref, version, ciphertext)
+	end(sp, err)
 	return
 }

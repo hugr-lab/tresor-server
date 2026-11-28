@@ -214,6 +214,14 @@ Nothing else: no migration of the Kubernetes store, no CRD changed, no setting r
 - **An issuer's keys are read again when they change**: a key an issuer stops publishing stops verifying within a
   readiness check (30 s), not at the next restart. The recipes' defaults are v0.8.5.
 
+### Upgrading to the release with spec 039's Key Vault unwrap
+
+- **Nothing to migrate**. **New**: `mint+unwrap://azkv/<vault>/<key>` - a backup key that stays in Azure Key Vault
+  ([In Azure Key Vault](../backup-keys.md#in-azure-key-vault)). It needs **`material.azkv.allow[].keys`** (or a
+  named azkv source's `allow[].keys`): the key-name prefixes an unwrap may use. An entry without `keys` admits no
+  key - an allowlist written for `ref+azkv://` secrets does not open its vault's keys to an unwrap. The service's own
+  KEK and signing keys are never admitted. The name `key` is reserved: no named source may take it.
+
 ## Check
 
 - Every replica ready, on the new version: the console's Service screen names it.
