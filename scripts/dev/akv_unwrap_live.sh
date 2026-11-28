@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # The mint's unwrap by a key in Key Vault, live (spec 039, phase 2): a resource group of its own, a Key Vault on the
-# RBAC permission model (purge protection off, so down purges it), and one RSA key, `backup`, whose two versions are
+# RBAC permission model (purge protection off, so down purges it), and one RSA key, `sqlbackup`, whose two versions are
 # SQL Server's two sample certificates' keys - imported, non-exportable. check runs the service (a memory store, the
 # test IdP) with an azkv source over the vault and the az CLI's login, writes an mssql_backup_key with both
-# certificates and unwrap 'mint+unwrap://azkv/<vault>/backup', mints the samples' wrapped keys and compares them to
+# certificates and unwrap 'mint+unwrap://azkv/<vault>/sqlbackup', mints the samples' wrapped keys and compares them to
 # the expected PLAINTEXTKEYBLOBs; then imports a new version (a rotation: the synthetic rsa2048 key), adds its
 # certificate, mints its vector, and mints the old two again. PASS/FAIL per step; nothing is printed of a key, an
 # input or a value.
@@ -23,7 +23,7 @@ data="${TRESOR_MINT_DATA:-$HOME/projects/hugr-lab/tresor/test/data/mint}"
 if [ -n "${AZURE_SUBSCRIPTION:-}" ]; then az account set --subscription "$AZURE_SUBSCRIPTION"; fi
 sub="$(az account show --query id -o tsv)"
 vault="${TRESOR_LIVE_VAULT:-tresor-unwrap-${sub:0:8}}"
-key=backup
+key=sqlbackup # Key Vault refuses the name "backup"
 
 need_data() {
 	for f in sample_enc_cert.key.pem sample_tde_cert.key.pem rsa2048.key.pem vectors.json; do
@@ -44,8 +44,9 @@ up() {
 			az keyvault recover -n "$vault" -o none
 		else
 			echo "akv_unwrap_live: key vault $vault (RBAC, purge protection off)"
+			# purge protection stays off (the default; az refuses an explicit false), so down can purge
 			az keyvault create -n "$vault" -g "$rg" -l "$location" --enable-rbac-authorization true \
-				--enable-purge-protection false --retention-days 7 -o none
+				--retention-days 7 -o none
 		fi
 	fi
 	me="$(az ad signed-in-user show --query id -o tsv)"
