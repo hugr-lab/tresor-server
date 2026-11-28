@@ -31,7 +31,7 @@ func syntheticKey(t *testing.T, bits string) *unwrap.Key {
 // withKeyVault: an azkv source over a fake vault, its allowlist the vault's keys named backup…, as the service
 // builds it (traced)
 func withKeyVault(f *fixture, v *kvtest.Vault) {
-	src := azkv.NewWithGetter([]azkv.Allow{{Vault: "corp-vault", Prefixes: []string{"backup"}}}, nil,
+	src := azkv.NewWithGetter([]azkv.Allow{{Vault: "corp-vault", Keys: []string{"backup"}}}, nil,
 		azkv.Options{KeyTimeout: 400 * time.Millisecond}).WithKeyOps(v.KeyOps())
 	f.srv.material = material.New(traced.Source(src))
 }
@@ -81,11 +81,11 @@ func TestMintAzureKeyVault(t *testing.T) {
 		}
 	}
 	// the vault not answering at a write: 503, fail closed
-	v.Fail(503, "ServiceUnavailable", "", false)
+	v.Fail(503, "ServiceUnavailable", "", "")
 	if r := f.do("PUT", "/v1/secrets/restore", f.admin, backupSecret(ref, both, nil)); r.status != 503 || r.problemType(t) != "service_unavailable" {
 		t.Fatalf("the vault down at a write: %d %s", r.status, r.body)
 	}
-	v.Fail(0, "", "", false)
+	v.Fail(0, "", "", "")
 	if r := f.do("PUT", "/v1/secrets/restore", f.admin, backupSecret(ref, both, []string{k2048.Thumbprint, k3072.Thumbprint})); r.status != 201 {
 		t.Fatalf("the secret: %d %s", r.status, r.body)
 	}
@@ -173,10 +173,11 @@ func TestMintAzureKeyVault(t *testing.T) {
 		{401, "Unauthorized", "", "", "mint_refused", "", 0},
 		{429, "Throttled", "7", "", "service_unavailable", "7", 0},
 		{500, "InternalError", "", "", "service_unavailable", "", 0},
-		{404, "KeyNotFound", "", "", "service_error", "", 0},
+		{400, "KeyNotSupported", "", "", "service_error", "", 0}, // a 400 not the input's: the service's
 		{0, "", "", "", "service_unavailable", "", time.Second},
+		{404, "KeyNotFound", "", "", "service_error", "", 0}, // and the cached versions dropped
 	} {
-		v.Fail(c.status, c.code, c.wait, true)
+		v.Fail(c.status, c.code, c.wait, "ops")
 		v.Delay(c.delay)
 		r := mint("restore", v2048, v2048.Thumbprint)
 		want := map[string]int{"mint_refused": 403, "service_unavailable": 503, "service_error": 500}[c.problem]
@@ -184,7 +185,7 @@ func TestMintAzureKeyVault(t *testing.T) {
 			t.Fatalf("the vault's %d (delay %s): %d %s %q", c.status, c.delay, r.status, r.body, r.header.Get("Retry-After"))
 		}
 	}
-	v.Fail(0, "", "", false)
+	v.Fail(0, "", "", "")
 	v.Delay(0)
 	if e := find(events(t, buf), audit.KindMint, "refused", "restore"); e == nil {
 		t.Fatal("a refused mint's event")
@@ -195,6 +196,9 @@ func TestMintAzureKeyVault(t *testing.T) {
 
 	// a version disabled in the vault: it refuses it at once (403); once read again, a write naming its
 	// certificate is refused, and a mint by it is an operator's (500)
+	if r := mint("restore", v3072, v3072.Thumbprint); r.status != 200 { // read again: the 404 dropped the cache
+		t.Fatalf("after the vault healed: %d %s", r.status, r.body)
+	}
 	v.SetEnabled("backup", id2048, false)
 	if r := mint("restore", v2048, v2048.Thumbprint); r.status != 403 || r.problemType(t) != "mint_refused" {
 		t.Fatalf("a disabled version: %d %s", r.status, r.body)

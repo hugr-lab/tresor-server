@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/hugr-lab/tresor-server/internal/keys"
@@ -31,6 +32,7 @@ type Finding struct {
 func Run(ctx context.Context, st state.Store, r *material.Resolver, resolve bool, found func(Finding)) (int, error) {
 	checked := 0
 	keyVersions := map[string][]unwrap.Version{} // the sealed keys read, by name (spec 039)
+	kmsKeys := map[string]kmsRead{}              // the keys in a KMS read, once a run each
 	for _, ns := range []struct {
 		kind  string
 		store state.Store
@@ -64,7 +66,7 @@ func Run(ctx context.Context, st state.Store, r *material.Resolver, resolve bool
 				found(Finding{Kind: ns.kind, Name: d.Name, Param: f.Param, Reason: f.Err.Error()})
 			}
 			if ns.kind == "secret" && !unwrap.IsType(sec.Type) {
-				for _, f := range operations(ctx, st, r, resolve, sec, keyVersions) {
+				for _, f := range operations(ctx, st, r, resolve, sec, keyVersions, kmsKeys) {
 					found(Finding{Kind: ns.kind, Name: d.Name, Param: f[0], Reason: f[1]})
 				}
 			}
@@ -73,11 +75,17 @@ func Run(ctx context.Context, st state.Store, r *material.Resolver, resolve bool
 	return checked, nil
 }
 
+// kmsRead is a KMS key's versions as one run read them.
+type kmsRead struct {
+	versions []material.KeyVersion
+	err      error
+}
+
 // operations are a secret's mint+unwrap:// params that would not serve (spec 039): a reference this version does
 // not serve, a sealed key not held (or that does not read), a certificate of the secret no version holds; a key in
 // a source the configuration does not admit, or (resolve) whose versions do not hold a certificate or do not read.
 func operations(ctx context.Context, st state.Store, r *material.Resolver, resolve bool, sec *state.Secret,
-	read map[string][]unwrap.Version) [][2]string {
+	read map[string][]unwrap.Version, kmsKeys map[string]kmsRead) [][2]string {
 	var out [][2]string
 	ops := unwrap.Operations(sec.Params)
 	params := make([]string, 0, len(ops))
@@ -100,9 +108,17 @@ func operations(ctx context.Context, st state.Store, r *material.Resolver, resol
 			if !resolve {
 				continue
 			}
-			rctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-			err = unwrap.CheckKMSSecret(rctx, src, kref, sec.Params)
-			cancel()
+			k := strings.ToLower(kref.String())
+			got, ok := kmsKeys[k]
+			if !ok {
+				rctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+				got.versions, got.err = unwrap.KMSKeyVersions(rctx, src, kref)
+				cancel()
+				kmsKeys[k] = got
+			}
+			if err = got.err; err == nil {
+				err = unwrap.CheckKMSCertificates(sec.Params, kref, got.versions)
+			}
 			if err != nil {
 				out = append(out, [2]string{param, err.Error()})
 			}

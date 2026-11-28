@@ -34,7 +34,7 @@ func TestRefsKeyVault(t *testing.T) {
 	}
 	v := kvtest.New(t)
 	v.Add("backup", k.Private)
-	r := material.New(azkv.NewWithGetter([]azkv.Allow{{Vault: "corp-vault", Prefixes: []string{"backup"}}}, nil, azkv.Options{}).
+	r := material.New(azkv.NewWithGetter([]azkv.Allow{{Vault: "corp-vault", Keys: []string{"backup"}}}, nil, azkv.Options{}).
 		WithKeyOps(v.KeyOps()))
 	secret := func(name, ref string, der []byte) {
 		if _, err := st.Update(ctx, name, func(*state.Secret) (*state.Secret, error) {
@@ -58,7 +58,10 @@ func TestRefsKeyVault(t *testing.T) {
 		strings.Contains(out.String(), "serves") {
 		t.Fatalf("resolve: %d %v:\n%s", n, err, out.String())
 	}
-	v.Fail(403, "Forbidden", "", false)
+	if lists, _ := v.Counts(); lists != 1 { // two secrets over one key: read once a run
+		t.Fatalf("%d listings in one run", lists)
+	}
+	v.Fail(403, "Forbidden", "", "")
 	out.Reset()
 	if n, _, err := checkRefs(ctx, st, r, true, &out); err != nil || n != 3 || !strings.Contains(out.String(), "403 Forbidden") {
 		t.Fatalf("the vault refuses: %d %v:\n%s", n, err, out.String())

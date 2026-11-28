@@ -639,10 +639,11 @@ func materialResolver(cfg *config.Config) (*material.Resolver, error) {
 			}
 			allow := make([]azkvsource.Allow, len(s.AzKV.Allow))
 			for i, a := range s.AzKV.Allow {
-				allow[i] = azkvsource.Allow{Vault: a.Vault, Prefixes: a.Prefixes}
+				allow[i] = azkvsource.Allow{Vault: a.Vault, Prefixes: a.Prefixes, Keys: a.Keys}
 			}
 			sources = append(sources, traced.Source(azkvsource.New(allow, cred,
-				azkvsource.Options{DNSSuffix: s.AzKV.DNSSuffix, CacheTTL: s.AzKV.CacheTTL}).Named(s.Name)))
+				azkvsource.Options{DNSSuffix: s.AzKV.DNSSuffix, CacheTTL: s.AzKV.CacheTTL,
+					ReservedKeys: cfg.ServiceKeys()}).Named(s.Name)))
 		case "k8s":
 			// the service's own namespace holds its own credentials (a local KEK, a password, a client secret):
 			// never readable by a reference

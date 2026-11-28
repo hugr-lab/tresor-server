@@ -477,6 +477,7 @@ type SourceAllow struct {
 	Vault    string   `yaml:"vault"`
 	Project  string   `yaml:"project"` // gcp
 	Prefixes []string `yaml:"prefixes"`
+	Keys     []string `yaml:"keys"` // azkv: the keys an unwrap may use (spec 039)
 }
 
 // NamedSourceKinds are the kinds a named source may be: k8s is not one (another cluster would need a kubeconfig
@@ -485,7 +486,8 @@ var NamedSourceKinds = []string{"vault", "azkv", "aws", "gcp"}
 
 // ReservedSourceNames are the kinds' own names, now and to come: never a named source's, so a reference or a
 // password written to a kind's source never moves to another (spec 008).
-var ReservedSourceNames = []string{"azkv", "k8s", "vault", "aws", "gcp"}
+// "key" is the sealed key's (spec 039: mint+unwrap://key/<name>).
+var ReservedSourceNames = []string{"azkv", "k8s", "vault", "aws", "gcp", "key"}
 
 // Source is a source with its connection resolved: a built-in section's (its name is its kind) or a named
 // one's, with the top-level vault: or azure: when it has none of its own.
@@ -526,7 +528,7 @@ func (c *Config) Source(scheme string) (Source, bool) {
 			case "vault":
 				s.VaultAllow.Allow = append(s.VaultAllow.Allow, VaultMount{Mount: a.Mount, Prefixes: a.Prefixes})
 			case "azkv":
-				s.AzKV.Allow = append(s.AzKV.Allow, AzKVAllow{Vault: a.Vault, Prefixes: a.Prefixes})
+				s.AzKV.Allow = append(s.AzKV.Allow, AzKVAllow{Vault: a.Vault, Prefixes: a.Prefixes, Keys: a.Keys})
 			case "aws":
 				s.AWSAllow.Allow = append(s.AWSAllow.Allow, AWSPrefixes{Prefixes: a.Prefixes})
 			case "gcp":
@@ -685,10 +687,40 @@ type AzKV struct {
 	DNSSuffix string `yaml:"dns_suffix"`
 }
 
-// AzKVAllow is one vault, and the prefixes its secrets' names must start with (none: all).
+// AzKVAllow is one vault, and the prefixes its secrets' names must start with (none: all) - and those of the keys
+// an unwrap may use (spec 039: mint+unwrap://azkv/<vault>/<key>; none: no key - reading a vault's secrets never
+// implies decrypting with its keys).
 type AzKVAllow struct {
 	Vault    string   `yaml:"vault"`
 	Prefixes []string `yaml:"prefixes"`
+	Keys     []string `yaml:"keys"`
+}
+
+// azkvKeyPrefix is the start of a Key Vault key's name: letters, digits and dashes
+var azkvKeyPrefix = regexp.MustCompile(`^[0-9A-Za-z-]{1,127}$`)
+
+// ServiceKeys are the service's own keys in Key Vault - its KEKs (current and previous) and the keys it signs its
+// client assertions with - as key URLs: never a key an unwrap may use (spec 039).
+func (c *Config) ServiceKeys() []string {
+	var out []string
+	for _, k := range append([]KEK{c.Keys.Current()}, c.Keys.Previous...) {
+		if k.Kind == "azurekeyvault" && k.Key != "" {
+			out = append(out, k.Key)
+		}
+	}
+	var clients []*ExchangeClient
+	for _, is := range c.Issuers {
+		clients = append(clients, is.Exchange)
+	}
+	for _, id := range c.Dynamic.Identities {
+		clients = append(clients, id.Client)
+	}
+	for _, ex := range clients {
+		if ex != nil && ex.ClientAuth == "keyvault" && ex.Key != "" {
+			out = append(out, ex.Key)
+		}
+	}
+	return out
 }
 
 var (
@@ -1461,6 +1493,11 @@ func (kv AzKV) validate(where string) error {
 		if !azkvVault.MatchString(a.Vault) {
 			return fmt.Errorf("%s.allow[%d].vault: a vault's name, 3 to 24 letters, digits or dashes", where, i)
 		}
+		for _, p := range a.Keys {
+			if !azkvKeyPrefix.MatchString(p) {
+				return fmt.Errorf("%s.allow[%d].keys: the start of a key's name, 1 to 127 letters, digits or dashes", where, i)
+			}
+		}
 	}
 	if kv.CacheTTL < 0 || kv.CacheTTL > 5*time.Minute {
 		return fmt.Errorf("%s.cache_ttl is 0 to 5m: the longest a value may be read stale", where)
@@ -1491,6 +1528,9 @@ func (c *Config) validateSources() error {
 		}
 		seen[n.Name] = true
 		where = "material.sources[" + n.Name + "]"
+		if n.Kind != "azkv" && slices.ContainsFunc(n.Allow, func(a SourceAllow) bool { return len(a.Keys) > 0 }) {
+			return fmt.Errorf("%s.allow[].keys: the keys an unwrap may use are an azkv source's (spec 039)", where)
+		}
 		s, _ := c.Source(n.Name)
 		for i, a := range n.Allow {
 			if n.Kind == "aws" {

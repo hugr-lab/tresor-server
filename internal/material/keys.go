@@ -20,12 +20,32 @@ type KeyRef struct {
 // String is the reference as logged: where, never a value.
 func (k KeyRef) String() string { return "mint+unwrap://" + k.Scheme + "/" + k.Vault + "/" + k.Name }
 
-// KeyVersion is one version of a key that may unwrap - enabled, RSA, allowed to unwrap or decrypt: its id and its
-// public key, never more.
+// KeyVersion is one version of a key that may unwrap - enabled, RSA, allowed to unwrap or decrypt: its id, its
+// public key and its dates, never more.
 type KeyVersion struct {
-	ID     string
-	Public *rsa.PublicKey
+	ID                 string
+	Public             *rsa.PublicKey
+	NotBefore, Expires *time.Time // the source refuses the key outside them; nil: no such date
 }
+
+// Usable says whether the version is within its dates at now: checked again at each use, the versions being read
+// a while ago.
+func (v KeyVersion) Usable(now time.Time) bool {
+	return (v.NotBefore == nil || !now.Before(*v.NotBefore)) && (v.Expires == nil || now.Before(*v.Expires))
+}
+
+// KeyRead is how a key's versions are read.
+type KeyRead int
+
+const (
+	// KeyCached: as last read, within the source's cache - a mint's.
+	KeyCached KeyRead = iota
+	// KeyOnMiss: read again, for a certificate no version held as last read (a version imported since) - at most
+	// once a while per key, whoever asks: a persistent miss is no flood. A failed read answers so a few seconds.
+	KeyOnMiss
+	// KeyNow: read now - a write's, a references check's (an administrator's).
+	KeyNow
+)
 
 // KeySource is a source that unwraps with the keys it holds (spec 039).
 type KeySource interface {
@@ -34,9 +54,9 @@ type KeySource interface {
 	// ParseKey checks a key's reference (after mint+unwrap://<scheme>/) and the allowlist: no version - a key is
 	// every version of it, the secret's certificates choose among them.
 	ParseKey(where string) (KeyRef, error)
-	// KeyVersions are the key's versions that may unwrap, as last read (within a while); fresh reads them again
-	// (a version made since), at most so often.
-	KeyVersions(ctx context.Context, ref KeyRef, fresh bool) ([]KeyVersion, error)
+	// KeyVersions are the key's versions that may unwrap, read as how says (KeyCached, KeyOnMiss, KeyNow); one
+	// read of a key at a time, its waiters taking what it read, each within its own ctx.
+	KeyVersions(ctx context.Context, ref KeyRef, how KeyRead) ([]KeyVersion, error)
 	// Decrypt is RSA-OAEP-256 of ciphertext (big-endian, the key's size) with one version, in the source.
 	Decrypt(ctx context.Context, ref KeyRef, version string, ciphertext []byte) ([]byte, error)
 }
@@ -52,6 +72,9 @@ var (
 	ErrKeyGone = errors.New("the key or its version is not in the source")
 	// ErrKeyUnavailable: the source does not answer now (the network, a throttle, its outage) - 503.
 	ErrKeyUnavailable = errors.New("the key's source does not answer")
+	// ErrKeyFault: the source answered what the service cannot use (a request it calls malformed, not the
+	// input's) - 500, an operator's.
+	ErrKeyFault = errors.New("the key's source answered what the service cannot use")
 )
 
 // RetryAfter is how long a source asked to wait (its Retry-After), or 0.

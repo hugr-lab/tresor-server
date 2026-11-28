@@ -37,22 +37,24 @@ type Vault struct {
 	delay    time.Duration
 	lists    int
 	ops      int
+	requests int
 	received [][]byte
 }
 
 // Version is one version of a key.
 type Version struct {
-	ID      string
-	Key     *rsa.PrivateKey
-	Enabled bool
-	Ops     []string
+	ID                 string
+	Key                *rsa.PrivateKey
+	Enabled            bool
+	Ops                []string
+	NotBefore, Expires *time.Time
 }
 
 type failure struct {
 	status     int
 	code       string
 	retryAfter string
-	ops        bool // only unwrapKey and decrypt fail
+	on         string // "": every request; "ops": unwrapKey and decrypt; "get": reading a version; "list": listing
 }
 
 // New starts a vault, closed with the test.
@@ -92,16 +94,16 @@ func (v *Vault) SetEnabled(name, id string, enabled bool) {
 	}
 }
 
-// Fail makes every request (onlyOps: unwrapKey and decrypt only) answer status with code, and a Retry-After when
-// given; 0 heals it.
-func (v *Vault) Fail(status int, code, retryAfter string, onlyOps bool) {
+// Fail makes the requests on names ("": every one; "ops": unwrapKey and decrypt; "get": reading a version; "list":
+// listing the versions) answer status with code, and a Retry-After when given; 0 heals it.
+func (v *Vault) Fail(status int, code, retryAfter, on string) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	if status == 0 {
 		v.failure = nil
 		return
 	}
-	v.failure = &failure{status: status, code: code, retryAfter: retryAfter, ops: onlyOps}
+	v.failure = &failure{status: status, code: code, retryAfter: retryAfter, on: on}
 }
 
 // Delay holds every answer so long (a vault that does not answer in time).
@@ -118,6 +120,24 @@ func (v *Vault) Counts() (lists, ops int) {
 	return v.lists, v.ops
 }
 
+// Requests are the authenticated requests made so far, failed ones too.
+func (v *Vault) Requests() int {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return v.requests
+}
+
+// SetDates sets a version's not-before and expiry (nil: none).
+func (v *Vault) SetDates(name, id string, notBefore, expires *time.Time) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	for _, ver := range v.keys[name] {
+		if ver.ID == id {
+			ver.NotBefore, ver.Expires = notBefore, expires
+		}
+	}
+}
+
 // Received are the ciphertexts unwrapKey and decrypt were sent, in order.
 func (v *Vault) Received() [][]byte {
 	v.mu.Lock()
@@ -128,8 +148,13 @@ func (v *Vault) Received() [][]byte {
 // KeyOps reaches the vault as the source does, whatever vault URL it names: the azkeys client, over the test
 // server's TLS, a fake token, short retries.
 func (v *Vault) KeyOps() func(vaultURL string) (azurekeyvault.KeyOps, error) {
+	return v.KeyOpsWith(token{})
+}
+
+// KeyOpsWith is KeyOps with another credential.
+func (v *Vault) KeyOpsWith(cred azcore.TokenCredential) func(vaultURL string) (azurekeyvault.KeyOps, error) {
 	return func(string) (azurekeyvault.KeyOps, error) {
-		return azkeys.NewClient(v.URL, token{}, &azkeys.ClientOptions{
+		return azkeys.NewClient(v.URL, cred, &azkeys.ClientOptions{
 			ClientOptions: azcore.ClientOptions{Transport: v.srv.Client(),
 				Retry: policy.RetryOptions{MaxRetries: 1, RetryDelay: time.Millisecond, MaxRetryDelay: 10 * time.Millisecond}},
 			DisableChallengeResourceVerification: true,
@@ -166,6 +191,7 @@ func (v *Vault) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	v.mu.Lock()
 	delay, fail := v.delay, v.failure
+	v.requests++
 	v.mu.Unlock()
 	if delay > 0 {
 		select {
@@ -180,7 +206,14 @@ func (v *Vault) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	isOp := len(parts) == 4 && r.Method == http.MethodPost
-	if fail != nil && (!fail.ops || isOp) {
+	isList := len(parts) == 3 && parts[2] == "versions"
+	target := map[bool]string{true: "ops"}[isOp]
+	if isList {
+		target = "list"
+	} else if len(parts) == 3 && r.Method == http.MethodGet {
+		target = "get"
+	}
+	if fail != nil && (fail.on == "" || fail.on == target) {
 		if fail.retryAfter != "" {
 			w.Header().Set("Retry-After", fail.retryAfter)
 		}
@@ -207,12 +240,24 @@ func (v *Vault) serve(w http.ResponseWriter, r *http.Request) {
 		answer(w, http.StatusOK, map[string]any{
 			"key": map[string]any{"kid": v.kid(name, ver.ID), "kty": "RSA", "key_ops": ver.Ops,
 				"n": b64u(ver.Key.N.Bytes()), "e": b64u(big.NewInt(int64(ver.Key.E)).Bytes())},
-			"attributes": map[string]any{"enabled": ver.Enabled}})
+			"attributes": attributes(ver)})
 	case isOp && (parts[3] == "unwrapkey" || parts[3] == "decrypt"):
 		v.decrypt(w, r, name, find(versions, parts[2]), parts[3])
 	default:
 		vaultError(w, http.StatusBadRequest, "BadParameter")
 	}
+}
+
+// attributes are a version's, as Key Vault has them: its dates in Unix seconds.
+func attributes(ver *Version) map[string]any {
+	a := map[string]any{"enabled": ver.Enabled}
+	if ver.NotBefore != nil {
+		a["nbf"] = ver.NotBefore.Unix()
+	}
+	if ver.Expires != nil {
+		a["exp"] = ver.Expires.Unix()
+	}
+	return a
 }
 
 func find(versions []*Version, id string) *Version {

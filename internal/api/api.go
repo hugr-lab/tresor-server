@@ -728,7 +728,7 @@ func (s *Server) putSecret(w http.ResponseWriter, r *http.Request) {
 	}
 	body.RedactKeys = redact
 	// operations (spec 039): a sealed key's, its versions the secret's certificates
-	if body.RedactKeys, err = s.checkOperations(r.Context(), body.Type, body.Params, body.RedactKeys); err != nil {
+	if body.RedactKeys, err = s.checkOperations(r.Context(), body.Type, body.Params, body.RedactKeys, nil); err != nil {
 		if errors.Is(err, errKeyUnavailable) {
 			problem(w, http.StatusServiceUnavailable, "service_unavailable", strings.TrimPrefix(err.Error(), errKeyUnavailable.Error()+": "))
 			return

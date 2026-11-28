@@ -67,8 +67,10 @@ var errKeyUnavailable = errors.New("the key's source did not answer")
 // secret's certificates its versions' - or a key in a source that unwraps (azkv), within its allowlist, every
 // certificate an enabled version's public key (the source read now: errKeyUnavailable when it does not answer).
 // Another KMS's reference is refused by this version, as is the client's marker stored back (`computed`). It
-// answers redact without the operations: they are never material.
-func (s *Server) checkOperations(ctx context.Context, typ string, params map[string]json.RawMessage, redact []string) ([]string, error) {
+// answers redact without the operations: they are never material. memo (nil: none) holds the KMS checks made
+// before a store's compare-and-set (kmsPrecheck): within it, the source is not called again.
+func (s *Server) checkOperations(ctx context.Context, typ string, params map[string]json.RawMessage, redact []string,
+	memo kmsChecks) ([]string, error) {
 	for k, raw := range params {
 		if text, ok := stringOf(raw); ok && text == computedMarker && (k == "unwrap" || strings.EqualFold(typ, "mssql_backup_key")) {
 			return nil, fmt.Errorf("parameter %q is %q: the marker a client shows for an operation, never stored - "+
@@ -93,7 +95,12 @@ func (s *Server) checkOperations(ctx context.Context, typ string, params map[str
 			return nil, fmt.Errorf("parameter %q %v", k, err)
 		}
 		if ref.Sealed == "" {
-			if err := s.checkKMSOperation(ctx, k, ref, params); err != nil {
+			key := memo.key(k, ops[k], params)
+			err, done := memo[key]
+			if !done {
+				err = s.checkKMSOperation(ctx, k, ref, params)
+			}
+			if err != nil {
 				return nil, err
 			}
 			continue
@@ -112,6 +119,30 @@ func (s *Server) checkOperations(ctx context.Context, typ string, params map[str
 		}
 	}
 	return slices.DeleteFunc(slices.Clone(redact), func(k string) bool { _, op := ops[k]; return op }), nil
+}
+
+// kmsChecks are KMS operations' checks made before a compare-and-set, by what they read: the param, its reference
+// and the secret's certificates and thumbprints - the same params at a retry find their answer here, and the
+// source is not called while the store holds its write.
+type kmsChecks map[string]error
+
+func (kmsChecks) key(param, ref string, params map[string]json.RawMessage) string {
+	parts := []string{param, ref}
+	for _, k := range []string{unwrap.SecretCertificate, unwrap.SecretCertificates, unwrap.SecretThumbprint, unwrap.SecretThumbprints} {
+		parts = append(parts, string(params[k]))
+	}
+	return strings.Join(parts, "\x00")
+}
+
+// kmsPrecheck makes params' KMS checks now, outside the store's write, into a memo for checkOperations.
+func (s *Server) kmsPrecheck(ctx context.Context, params map[string]json.RawMessage) kmsChecks {
+	memo := kmsChecks{}
+	for k, text := range unwrap.Operations(params) {
+		if ref, err := unwrap.ParseRef(text); err == nil && ref.Sealed == "" {
+			memo[memo.key(k, text, params)] = s.checkKMSOperation(ctx, k, ref, params)
+		}
+	}
+	return memo
 }
 
 // checkKMSOperation checks one operation on a key in a source: admitted, and every certificate of the secret a
@@ -386,6 +417,15 @@ func (s *Server) mintKMS(w http.ResponseWriter, r *http.Request, o *observation,
 	default:
 		cert = certs[0]
 	}
+	if len(input) != unwrap.CertificateSize(cert) { // the certificate says the key's size: no call for a wrong one
+		refuseInput("not the key's size")
+		return
+	}
+	// the key version's own bucket - every caller's mints with it, together - taken before its versions are
+	// looked up: a read of the vault for a miss is a mint the limit counts. The version is the certificate's.
+	if !s.rateLimited(w, r, o, kmsBucket(kref, cert)) {
+		return
+	}
 	version, ok, err := unwrap.KMSVersionFor(r.Context(), src, kref, cert)
 	if err != nil {
 		s.kmsFailed(w, r, o, full.Name, kref, err)
@@ -395,10 +435,6 @@ func (s *Server) mintKMS(w http.ResponseWriter, r *http.Request, o *observation,
 		s.log.Error("no version of the key holds a certificate of the secret", "secret", full.Name, "key", kref.String(),
 			"thumbprint", unwrap.Thumbprint(cert))
 		problem(w, http.StatusInternalServerError, "service_error", "no version of the operation's key serves the secret's certificate")
-		return
-	}
-	// and the key version's own bucket: every caller's mints with it, together
-	if !s.rateLimited(w, r, o, "kms\x00"+kref.String()+"\x00"+version.ID) {
 		return
 	}
 	value, err := unwrap.UnwrapWith(version.Public.Size(), input, func(ct []byte) ([]byte, error) {
@@ -419,8 +455,14 @@ func (s *Server) mintKMS(w http.ResponseWriter, r *http.Request, o *observation,
 	s.minted(w, r, o, value, unwrap.Thumbprint(cert))
 }
 
+// kmsBucket is a KMS key version's rate bucket: the key, normalised (its source, vault and name in lower case, as
+// they compare), and the version's certificate by its thumbprint.
+func kmsBucket(kref material.KeyRef, cert []byte) string {
+	return "kms\x00" + strings.ToLower(kref.String()) + "\x00" + unwrap.Thumbprint(cert)
+}
+
 // kmsFailed answers a key source's failure (tresor specs/048): it refuses the service - 403 mint_refused, audited
-// refused; the key or its version gone - 500; it does not answer - 503, with its Retry-After. The reason is logged,
+// refused; the key or its version gone, or an answer it cannot use - 500; it does not answer - 503, with its Retry-After. The reason is logged,
 // never a value.
 func (s *Server) kmsFailed(w http.ResponseWriter, r *http.Request, o *observation, secret string, kref material.KeyRef, err error) {
 	switch {
@@ -429,6 +471,9 @@ func (s *Server) kmsFailed(w http.ResponseWriter, r *http.Request, o *observatio
 		o.outcome = "refused"
 		telemetry.Add(r.Context(), telemetry.Operations, attribute.String("outcome", "refused"))
 		problem(w, http.StatusForbidden, "mint_refused", "the key's service refuses this service the operation")
+	case errors.Is(err, material.ErrKeyFault):
+		s.log.Error("the key's source answered what the service cannot use", "secret", secret, "key", kref.String(), "reason", err.Error())
+		problem(w, http.StatusInternalServerError, "service_error", "the operation's key service answered what this service cannot use")
 	case errors.Is(err, material.ErrKeyGone):
 		s.log.Error("the operation's key is not in its source", "secret", secret, "key", kref.String(), "reason", err.Error())
 		problem(w, http.StatusInternalServerError, "service_error", "the operation's key is not in its service")

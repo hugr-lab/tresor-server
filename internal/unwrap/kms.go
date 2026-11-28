@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/hugr-lab/tresor-server/internal/material"
 )
@@ -50,59 +51,72 @@ func publicKeyOf(der []byte) *rsa.PublicKey {
 	return pub
 }
 
-// kmsVersionOf is the version among versions whose public key is cert's.
+// kmsVersionOf is the version among versions whose public key is cert's, within its dates now.
 func kmsVersionOf(versions []material.KeyVersion, cert []byte) (material.KeyVersion, bool) {
 	pub := publicKeyOf(cert)
 	if pub == nil {
 		return material.KeyVersion{}, false
 	}
+	now := time.Now()
 	for _, v := range versions {
-		if v.Public != nil && v.Public.Equal(pub) {
+		if v.Public != nil && v.Public.Equal(pub) && v.Usable(now) {
 			return v, true
 		}
 	}
 	return material.KeyVersion{}, false
 }
 
-// KMSVersions are a KMS key's versions for certs: as last read, and read again when one of certs has none (a
-// version imported since). The source's errors are returned as they are (material.ErrKey*).
-func KMSVersions(ctx context.Context, src material.KeySource, kref material.KeyRef, certs [][]byte) ([]material.KeyVersion, error) {
-	versions, err := src.KeyVersions(ctx, kref, false)
-	if err != nil {
-		return nil, err
+// CertificateSize is a certificate's RSA modulus in bytes - what a wrapped key's size must be - or 0.
+func CertificateSize(cert []byte) int {
+	if pub := publicKeyOf(cert); pub != nil {
+		return pub.Size()
 	}
-	for _, c := range certs {
-		if _, ok := kmsVersionOf(versions, c); !ok {
-			return src.KeyVersions(ctx, kref, true)
-		}
-	}
-	return versions, nil
+	return 0
 }
 
-// KMSVersionFor is cert's version of a KMS key: as last read, then read again on a miss; ok false when none is.
+// KMSVersionFor is cert's version of a KMS key: as last read, then read again on a miss (at most once a while per
+// key: the source's KeyOnMiss); ok false when none is. The source's errors are returned as they are
+// (material.ErrKey*).
 func KMSVersionFor(ctx context.Context, src material.KeySource, kref material.KeyRef, cert []byte) (material.KeyVersion, bool, error) {
-	versions, err := KMSVersions(ctx, src, kref, [][]byte{cert})
+	versions, err := src.KeyVersions(ctx, kref, material.KeyCached)
 	if err != nil {
+		return material.KeyVersion{}, false, err
+	}
+	if v, ok := kmsVersionOf(versions, cert); ok {
+		return v, true, nil
+	}
+	if versions, err = src.KeyVersions(ctx, kref, material.KeyOnMiss); err != nil {
 		return material.KeyVersion{}, false, err
 	}
 	v, ok := kmsVersionOf(versions, cert)
 	return v, ok, nil
 }
 
-// CheckKMSSecret checks, at a write, a secret whose param unwraps with a KMS key: as CheckSecret, each certificate
-// an enabled version's public key, the versions read now. A source that does not answer is its error (material.ErrKey*): the write fails
-// closed.
+// KMSKeyVersions are a KMS key's versions read now, for a write or a check (an administrator's): the vault as it is
+// (a version disabled a minute ago).
+func KMSKeyVersions(ctx context.Context, src material.KeySource, kref material.KeyRef) ([]material.KeyVersion, error) {
+	return src.KeyVersions(ctx, kref, material.KeyNow)
+}
+
+// CheckKMSCertificates checks a secret whose param unwraps with a KMS key against its versions: as CheckSecret,
+// each certificate an enabled version's public key, within its dates.
+func CheckKMSCertificates(params map[string]json.RawMessage, kref material.KeyRef, versions []material.KeyVersion) error {
+	return CheckSecretBy(params, func(c []byte) bool { _, ok := kmsVersionOf(versions, c); return ok },
+		kref.String()+" (an enabled version, RSA, allowed unwrapKey or decrypt, within its dates)")
+}
+
+// CheckKMSSecret checks, at a write, a secret whose param unwraps with a KMS key, its versions read now. A source
+// that does not answer is its error (material.ErrKey*): the write fails closed.
 func CheckKMSSecret(ctx context.Context, src material.KeySource, kref material.KeyRef, params map[string]json.RawMessage) error {
 	certs, err := CertificatesOf(params)
 	if err != nil {
 		return err
 	}
 	var versions []material.KeyVersion
-	if len(certs) > 0 { // read now: a write sees the vault as it is (a version disabled a minute ago)
-		if versions, err = src.KeyVersions(ctx, kref, true); err != nil {
+	if len(certs) > 0 {
+		if versions, err = KMSKeyVersions(ctx, src, kref); err != nil {
 			return err
 		}
 	}
-	return CheckSecretBy(params, func(c []byte) bool { _, ok := kmsVersionOf(versions, c); return ok },
-		kref.String()+" (an enabled version, RSA, allowed unwrapKey or decrypt)")
+	return CheckKMSCertificates(params, kref, versions)
 }

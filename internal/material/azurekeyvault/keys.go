@@ -4,7 +4,8 @@ package azurekeyvault
 // key, within the same allowlist as the source's secrets (its vaults, its name prefixes), read and used with the
 // same credential. The key never leaves the vault: its versions' public keys are read (to match the secret's
 // certificates), and a mint is one unwrapKey (or decrypt) of one version, RSA-OAEP-256. Its role: Key Vault Crypto
-// User (keys/read, keys/unwrap/action, keys/decrypt/action) - nothing more.
+// User grants it, and more (encrypt, wrap, sign, verify): a custom role of keys/read, keys/unwrap/action and
+// keys/decrypt/action is all it needs. The keys an unwrap may use are allow[].keys: never the service's own.
 
 import (
 	"context"
@@ -13,6 +14,7 @@ import (
 	"fmt"
 	"math/big"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -47,11 +49,46 @@ const (
 var keyClientOptions = azkeys.ClientOptions{ClientOptions: azcore.ClientOptions{Retry: policy.RetryOptions{
 	MaxRetries: 2, RetryDelay: 200 * time.Millisecond, MaxRetryDelay: 2 * time.Second, TryTimeout: 10 * time.Second}}}
 
-// keyEntry is a key's versions as last read.
+const (
+	// keyRefreshEvery: the least time between two reads of a key's versions for a miss (KeyOnMiss) - a certificate
+	// no version holds, minted again and again, reads the vault at most so often, whoever mints.
+	keyRefreshEvery = 30 * time.Second
+	// keyFailTTL: how long a failed read is answered as it failed, before the vault is asked again.
+	keyFailTTL = 5 * time.Second
+)
+
+// keyEntry is a key's versions as last read, and how the last read went.
 type keyEntry struct {
-	versions   []material.KeyVersion
-	useDecrypt map[string]bool // a version allowed decrypt but not unwrapKey
-	readAt     time.Time
+	versions   []material.KeyVersion // the last good read's; nil: none
+	useDecrypt map[string]bool       // a version allowed decrypt but not unwrapKey
+	readAt     time.Time             // the last good read's end
+	err        error                 // the last read's failure; nil: it succeeded
+	triedAt    time.Time             // the last read's end
+}
+
+// flight is a read of a key's versions under way: those who need it wait for it, each within its own ctx.
+type flight struct{ done chan struct{} }
+
+// serves is what e answers a caller who asked at asked, reading as how says; ok false: a read is needed.
+func (e *keyEntry) serves(how material.KeyRead, asked, now time.Time) ([]material.KeyVersion, error, bool) {
+	if e == nil {
+		return nil, nil, false
+	}
+	if how == material.KeyCached && e.versions != nil && now.Sub(e.readAt) < keyVersionsTTL {
+		return e.versions, nil, true
+	}
+	if e.triedAt.After(asked) { // a read that ended since the caller asked: its answer
+		return e.versions, e.err, true
+	}
+	// a failed read answers so a few seconds - a mint's (an administrator's write reads the vault again)
+	failed := how != material.KeyNow && e.err != nil && now.Sub(e.triedAt) < keyFailTTL
+	switch {
+	case failed:
+		return nil, e.err, true
+	case how == material.KeyOnMiss && e.err == nil && now.Sub(e.triedAt) < keyRefreshEvery:
+		return e.versions, nil, true // read again a moment ago: a persistent miss is no flood
+	}
+	return nil, nil, false
 }
 
 // WithKeyOps sets how the source reaches a vault's keys (tests; New sets azkeys clients with its credential).
@@ -60,10 +97,27 @@ func (s *Source) WithKeyOps(newKeyOps func(vaultURL string) (KeyOps, error)) *So
 	return s
 }
 
+// reservedKeys reads key URLs, https://<host>/keys/<name>[/<version>], as host/name in lower case.
+func reservedKeys(urls []string) map[string]bool {
+	out := map[string]bool{}
+	for _, raw := range urls {
+		u, err := url.Parse(raw)
+		if err != nil || u.Hostname() == "" {
+			continue
+		}
+		parts := strings.Split(strings.Trim(u.Path, "/"), "/")
+		if len(parts) >= 2 && parts[0] == "keys" && parts[1] != "" {
+			out[strings.ToLower(u.Hostname())+"/"+strings.ToLower(parts[1])] = true
+		}
+	}
+	return out
+}
+
 // keyName is a key's name in its reference, <vault>/<key>
 var keyName = secretName // Key Vault: 1 to 127 letters, digits or dashes, as a secret's
 
-// ParseKey checks <vault>/<key>: strict names, no version, no other segment - and the allowlist, as a secret's.
+// ParseKey checks <vault>/<key>: strict names, no version, no other segment - never the service's own key, and
+// within the allowlist's keys (allow[].keys: an entry without keys admits none).
 func (s *Source) ParseKey(where string) (material.KeyRef, error) {
 	parts := strings.Split(where, "/")
 	if len(parts) == 3 && versionName.MatchString(parts[2]) {
@@ -79,16 +133,33 @@ func (s *Source) ParseKey(where string) (material.KeyRef, error) {
 		return material.KeyRef{}, errors.New("a vault's name is 3 to 24 letters, digits or dashes")
 	case !keyName.MatchString(ref.Name):
 		return material.KeyRef{}, errors.New("a Key Vault key's name is 1 to 127 letters, digits or dashes")
-	case !s.allowedKey(ref):
-		return material.KeyRef{}, fmt.Errorf("%s is outside the allowlist (%s)", ref, s.allowlist())
+	}
+	if err := s.keyAdmitted(ref); err != nil {
+		return material.KeyRef{}, err
 	}
 	return ref, nil
 }
 
-func (s *Source) allowedKey(ref material.KeyRef) bool {
-	return s.allowed(material.Ref{Vault: ref.Vault, Name: ref.Name})
+// keyAdmitted: not the service's own key, and within the allowlist's keys - checked at the parse and at every use.
+func (s *Source) keyAdmitted(ref material.KeyRef) error {
+	if s.reserved[ref.Vault+s.suffix+"/"+strings.ToLower(ref.Name)] {
+		return fmt.Errorf("%s is the service's own key (keys: its KEK, or its signing key): never an unwrap's", ref)
+	}
+	for _, a := range s.allow {
+		if !strings.EqualFold(a.Vault, ref.Vault) {
+			continue
+		}
+		for _, p := range a.Keys {
+			if strings.HasPrefix(strings.ToLower(ref.Name), strings.ToLower(p)) {
+				return nil
+			}
+		}
+	}
+	return fmt.Errorf("%s is outside the allowlist (%s[].keys: the keys an unwrap may use - an entry without keys "+
+		"admits none)", ref, s.allowlist())
 }
 
+// cacheKey is a key's, normalised: its vault and name in lower case, as Key Vault compares them.
 func cacheKey(ref material.KeyRef) string { return ref.Vault + "/" + strings.ToLower(ref.Name) }
 
 func (s *Source) keyOpsOf(vault string) (KeyOps, error) {
@@ -111,53 +182,71 @@ func (s *Source) keyOpsOf(vault string) (KeyOps, error) {
 	return ops, nil
 }
 
-// cachedKey is a key's entry when it serves: read after since (a read finished while the caller waited for its
-// own), or - not fresh - within keyVersionsTTL.
-func (s *Source) cachedKey(k string, fresh bool, since time.Time) *keyEntry {
+// KeyVersions are the key's versions that may unwrap: enabled, RSA or RSA-HSM, allowed unwrapKey or decrypt -
+// their public keys and dates (checked at each use: KeyVersion.Usable). KeyCached: as read within keyVersionsTTL;
+// KeyOnMiss: read again, unless read keyRefreshEvery ago; KeyNow: read now. A failed read answers so for
+// keyFailTTL (to KeyCached and KeyOnMiss). One read per key at a time: those who need it wait for it, each until its own ctx ends.
+func (s *Source) KeyVersions(ctx context.Context, ref material.KeyRef, how material.KeyRead) ([]material.KeyVersion, error) {
+	if err := s.keyAdmitted(ref); err != nil { // again: a key is never used outside the allowlist
+		return nil, fmt.Errorf("%w: %v", material.ErrKeyRefused, err)
+	}
+	k, asked := cacheKey(ref), time.Now()
+	for {
+		s.mu.Lock()
+		if versions, err, ok := s.keys[k].serves(how, asked, time.Now()); ok {
+			s.mu.Unlock()
+			return versions, err
+		}
+		f := s.flights[k]
+		if f == nil {
+			f = &flight{done: make(chan struct{})}
+			s.flights[k] = f
+			go s.readKey(context.WithoutCancel(ctx), ref, k, f) // its own timeout: a waiter's end ends no read
+		}
+		s.mu.Unlock()
+		select {
+		case <-f.done:
+		case <-ctx.Done():
+			return nil, &keyError{class: material.ErrKeyUnavailable,
+				detail: "reading the versions of " + ref.String() + ": the request ended first"}
+		}
+	}
+}
+
+// readKey reads a key's versions from the vault, and keeps how it went.
+func (s *Source) readKey(ctx context.Context, ref material.KeyRef, k string, f *flight) {
+	versions, useDecrypt, err := s.listKey(ctx, ref)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	e := s.keys[k]
-	switch {
-	case e == nil:
-		return nil
-	case e.readAt.After(since), !fresh && time.Since(e.readAt) < keyVersionsTTL:
-		return e
+	if e == nil {
+		e = &keyEntry{}
+		s.keys[k] = e
 	}
-	return nil
+	e.err, e.triedAt = err, time.Now()
+	if err == nil {
+		e.versions, e.useDecrypt, e.readAt = versions, useDecrypt, e.triedAt
+	}
+	delete(s.flights, k)
+	close(f.done)
 }
 
-// KeyVersions are the key's versions that may unwrap: enabled (and within their dates), RSA or RSA-HSM, allowed
-// unwrapKey or decrypt - their public keys, read from the vault at most once a keyVersionsTTL, or now on fresh (a
-// version imported since). Reads of one source are one at a time: those who waited take the one that finished.
-func (s *Source) KeyVersions(ctx context.Context, ref material.KeyRef, fresh bool) ([]material.KeyVersion, error) {
-	if !s.allowedKey(ref) { // the allowlist again: a key is never used outside it
-		return nil, fmt.Errorf("%w: %s is outside the allowlist", material.ErrKeyRefused, ref)
-	}
-	k, asked := cacheKey(ref), time.Now()
-	if e := s.cachedKey(k, fresh, asked); e != nil {
-		return e.versions, nil
-	}
-	s.refresh.Lock()
-	defer s.refresh.Unlock()
-	if e := s.cachedKey(k, fresh, asked); e != nil {
-		return e.versions, nil
-	}
+func (s *Source) listKey(ctx context.Context, ref material.KeyRef) ([]material.KeyVersion, map[string]bool, error) {
 	ops, err := s.keyOpsOf(ref.Vault)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, s.keyTimeout)
 	defer cancel()
-	now := time.Now()
-	e := &keyEntry{versions: []material.KeyVersion{}, useDecrypt: map[string]bool{}, readAt: now}
+	versions, useDecrypt := []material.KeyVersion{}, map[string]bool{}
 	pager := ops.NewListKeyPropertiesVersionsPager(ref.Name, nil)
 	for pager.More() {
 		page, err := pager.NextPage(ctx)
 		if err != nil {
-			return nil, classify(err, false, "listing the versions of "+ref.String())
+			return nil, nil, classify(err, false, "listing the versions of "+ref.String())
 		}
 		for _, p := range page.Value {
-			if p == nil || p.KID == nil || !usable(p.Attributes, now) {
+			if p == nil || p.KID == nil || !enabled(p.Attributes) {
 				continue
 			}
 			version := p.KID.Version()
@@ -166,32 +255,27 @@ func (s *Source) KeyVersions(ctx context.Context, ref material.KeyRef, fresh boo
 			}
 			resp, err := ops.GetKey(ctx, ref.Name, version, nil)
 			if err != nil {
-				return nil, classify(err, false, "reading "+ref.String()+" version "+version)
+				return nil, nil, classify(err, false, "reading "+ref.String()+" version "+version)
 			}
 			pub, decrypt, ok := publicOf(resp.Key)
-			if !ok || !usable(resp.Attributes, now) {
+			if !ok || !enabled(resp.Attributes) {
 				continue
 			}
-			e.versions = append(e.versions, material.KeyVersion{ID: version, Public: pub})
+			v := material.KeyVersion{ID: version, Public: pub}
+			if a := resp.Attributes; a != nil {
+				v.NotBefore, v.Expires = a.NotBefore, a.Expires
+			}
+			versions = append(versions, v)
 			if decrypt {
-				e.useDecrypt[version] = true
+				useDecrypt[version] = true
 			}
 		}
 	}
-	s.mu.Lock()
-	s.keys[k] = e
-	s.mu.Unlock()
-	return e.versions, nil
+	return versions, useDecrypt, nil
 }
 
-// usable: enabled, and within its dates (Key Vault refuses an operation outside them).
-func usable(a *azkeys.KeyAttributes, now time.Time) bool {
-	if a == nil {
-		return true
-	}
-	return (a.Enabled == nil || *a.Enabled) && (a.NotBefore == nil || !now.Before(*a.NotBefore)) &&
-		(a.Expires == nil || now.Before(*a.Expires))
-}
+// enabled: a version not disabled (its dates are the KeyVersion's, checked at each use).
+func enabled(a *azkeys.KeyAttributes) bool { return a == nil || a.Enabled == nil || *a.Enabled }
 
 // publicOf is a version's RSA public key, and whether it unwraps by decrypt (allowed decrypt, not unwrapKey); ok
 // false for a key that is not RSA, or allowed neither.
@@ -221,10 +305,10 @@ func publicOf(k *azkeys.JSONWebKey) (pub *rsa.PublicKey, decrypt, ok bool) {
 }
 
 // Decrypt is one version's unwrapKey (or decrypt, for a version allowed only that) of ciphertext, RSA-OAEP-256,
-// in the vault.
+// in the vault. The vault refusing it, or not holding it, drops the key's cached versions: the next use reads them.
 func (s *Source) Decrypt(ctx context.Context, ref material.KeyRef, version string, ciphertext []byte) ([]byte, error) {
-	if !s.allowedKey(ref) {
-		return nil, fmt.Errorf("%w: %s is outside the allowlist", material.ErrKeyRefused, ref)
+	if err := s.keyAdmitted(ref); err != nil {
+		return nil, fmt.Errorf("%w: %v", material.ErrKeyRefused, err)
 	}
 	if !versionName.MatchString(version) {
 		return nil, fmt.Errorf("%w: %s: a version that is not one", material.ErrKeyGone, ref)
@@ -233,9 +317,10 @@ func (s *Source) Decrypt(ctx context.Context, ref material.KeyRef, version strin
 	if err != nil {
 		return nil, err
 	}
+	k := cacheKey(ref)
 	s.mu.Lock()
 	decrypt := false
-	if e := s.keys[cacheKey(ref)]; e != nil {
+	if e := s.keys[k]; e != nil {
 		decrypt = e.useDecrypt[version]
 	}
 	s.mu.Unlock()
@@ -245,20 +330,30 @@ func (s *Source) Decrypt(ctx context.Context, ref material.KeyRef, version strin
 	params := azkeys.KeyOperationParameters{Algorithm: &alg, Value: ciphertext}
 	var result []byte
 	if decrypt {
-		resp, err := ops.Decrypt(ctx, ref.Name, version, params, nil)
-		if err != nil {
-			return nil, classify(err, true, "decrypt with "+ref.String()+" version "+version)
+		var resp azkeys.DecryptResponse
+		if resp, err = ops.Decrypt(ctx, ref.Name, version, params, nil); err == nil {
+			result = resp.Result
+		} else {
+			err = classify(err, true, "decrypt with "+ref.String()+" version "+version)
 		}
-		result = resp.Result
 	} else {
-		resp, err := ops.UnwrapKey(ctx, ref.Name, version, params, nil)
-		if err != nil {
-			return nil, classify(err, true, "unwrapKey with "+ref.String()+" version "+version)
+		var resp azkeys.UnwrapKeyResponse
+		if resp, err = ops.UnwrapKey(ctx, ref.Name, version, params, nil); err == nil {
+			result = resp.Result
+		} else {
+			err = classify(err, true, "unwrapKey with "+ref.String()+" version "+version)
 		}
-		result = resp.Result
+	}
+	if errors.Is(err, material.ErrKeyRefused) || errors.Is(err, material.ErrKeyGone) {
+		s.mu.Lock()
+		delete(s.keys, k) // a version disabled or deleted since: read again at the next use
+		s.mu.Unlock()
+	}
+	if err != nil {
+		return nil, err
 	}
 	if len(result) == 0 {
-		return nil, fmt.Errorf("%w: the vault answered %s version %s with no value", material.ErrKeyUnavailable, ref, version)
+		return nil, fmt.Errorf("%w: the vault answered %s version %s with no value", material.ErrKeyFault, ref, version)
 	}
 	return result, nil
 }
@@ -275,18 +370,22 @@ func (e *keyError) Error() string             { return e.detail }
 func (e *keyError) Unwrap() error             { return e.class }
 func (e *keyError) RetryAfter() time.Duration { return e.retryAfter }
 
-// classify sorts a vault's or a credential's error: a decryption's 400 is the input's (input), any other 400 or a
-// 404 the key's (gone), 401/403 the service's permission (refused), a throttle, a 5xx or no answer an outage.
+// classify sorts a vault's or a credential's error: a decryption's 400 BadParameter is the input's (input: the
+// ciphertext does not decrypt), any other 400 the service's request (a fault), a 404 the key's (gone), 401/403 and
+// a credential that refuses or cannot be used the service's permission (refused), a throttle, a 5xx or no answer
+// an outage. The status and code are named, never a body.
 func classify(err error, input bool, what string) error {
 	var re *azcore.ResponseError
 	if errors.As(err, &re) {
 		e := &keyError{detail: fmt.Sprintf("%s: the vault answered %d %s", what, re.StatusCode, re.ErrorCode)}
 		switch {
-		case re.StatusCode == http.StatusBadRequest && input:
+		case re.StatusCode == http.StatusBadRequest && input && re.ErrorCode == "BadParameter":
 			e.class = material.ErrKeyInput
+		case re.StatusCode == http.StatusBadRequest:
+			e.class = material.ErrKeyFault
 		case re.StatusCode == http.StatusUnauthorized || re.StatusCode == http.StatusForbidden:
 			e.class = material.ErrKeyRefused
-		case re.StatusCode == http.StatusNotFound || re.StatusCode == http.StatusBadRequest:
+		case re.StatusCode == http.StatusNotFound:
 			e.class = material.ErrKeyGone
 		default: // 408, 409, 429, 5xx
 			e.class = material.ErrKeyUnavailable
@@ -301,10 +400,37 @@ func classify(err error, input bool, what string) error {
 		return &keyError{class: material.ErrKeyRefused,
 			detail: what + ": the service's Azure credential did not get a token (azure.identity)"}
 	}
+	if credentialUnavailable(err) {
+		return &keyError{class: material.ErrKeyRefused,
+			detail: what + ": the service's Azure credential cannot be used here (azure.identity)"}
+	}
 	if errors.Is(err, context.DeadlineExceeded) {
 		return &keyError{class: material.ErrKeyUnavailable, detail: what + ": the vault did not answer in time"}
 	}
 	return &keyError{class: material.ErrKeyUnavailable, detail: what + ": the vault was not reached: " + err.Error()}
+}
+
+// credentialUnavailable: azidentity's credential-unavailable error (unexported: told by its type's name) anywhere
+// in err's chain - a credential that cannot be used here, as lasting as a refusal.
+func credentialUnavailable(err error) bool {
+	queue := []error{err}
+	for len(queue) > 0 {
+		e := queue[0]
+		queue = queue[1:]
+		if e == nil {
+			continue
+		}
+		if strings.HasSuffix(fmt.Sprintf("%T", e), "azidentity.credentialUnavailableError") {
+			return true
+		}
+		switch u := e.(type) {
+		case interface{ Unwrap() error }:
+			queue = append(queue, u.Unwrap())
+		case interface{ Unwrap() []error }:
+			queue = append(queue, u.Unwrap()...)
+		}
+	}
+	return false
 }
 
 // retryAfter reads a Retry-After: seconds, or an HTTP date.

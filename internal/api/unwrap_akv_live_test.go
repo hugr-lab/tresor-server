@@ -8,7 +8,7 @@ package api
 // keys minted - then a rotation (a new version imported with az, its certificate added) read on the miss, and the
 // old versions still serving. Nothing is printed of a key, an input or a value: they are compared.
 //
-//	TRESOR_LIVE_VAULT=<vault> TRESOR_LIVE_KEY=backup TRESOR_MINT_DATA=~/projects/hugr-lab/tresor/test/data/mint \
+//	TRESOR_LIVE_VAULT=<vault> TRESOR_LIVE_KEY=sqlbackup TRESOR_MINT_DATA=~/projects/hugr-lab/tresor/test/data/mint \
 //	  go test -tags live -count=1 -run TestLiveMintAzureKeyVault -v ./internal/api
 
 import (
@@ -82,7 +82,7 @@ func TestLiveMintAzureKeyVault(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.srv.material = material.New(traced.Source(azkv.New([]azkv.Allow{{Vault: vault, Prefixes: []string{key}}}, cred, azkv.Options{})))
+	f.srv.material = material.New(traced.Source(azkv.New([]azkv.Allow{{Vault: vault, Keys: []string{key}}}, cred, azkv.Options{})))
 	ref := "mint+unwrap://azkv/" + vault + "/" + key
 	mint := func(v liveVector) bool {
 		r := f.do("POST", "/v1/secrets/restore/mint", f.alice, mintBodyOf("unwrap", b64hex(v.Wrapped), v.Thumbprint))

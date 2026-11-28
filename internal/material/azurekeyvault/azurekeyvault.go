@@ -22,9 +22,13 @@ import (
 )
 
 // Allow lets references read one vault's secrets whose names start with one of the prefixes (all, when none).
+//
+// Keys are the prefixes of the keys an unwrap may use in the vault (spec 039): none, no key - reading a vault's
+// secrets never implies decrypting with its keys.
 type Allow struct {
 	Vault    string
 	Prefixes []string
+	Keys     []string
 }
 
 // Getter reads a secret: azsecrets.Client, or a fake in tests.
@@ -43,7 +47,8 @@ type Source struct {
 	// keys that unwrap (spec 039): the same allowlist and credential
 	newKeyOps  func(vaultURL string) (KeyOps, error)
 	keyTimeout time.Duration
-	refresh    sync.Mutex // one read of a key's versions at a time, outside mu
+	reserved   map[string]bool // host/name, lower case: the service's own keys (its KEK), never an unwrap's
+	flights    map[string]*flight
 
 	mu      sync.Mutex
 	getters map[string]Getter
@@ -63,6 +68,9 @@ type Options struct {
 	CacheTTL  time.Duration // default 0: read at every fetch
 	// KeyTimeout bounds one operation on a key that unwraps (spec 039), its retries included; default 15s.
 	KeyTimeout time.Duration
+	// ReservedKeys are the service's own keys in Key Vault - its KEKs, current and previous, its signing keys -
+	// as key URLs (https://<host>/keys/<name>[/<version>]): never an unwrap's, whatever the allowlist says.
+	ReservedKeys []string
 }
 
 // New returns a source over the allowlist, reading with cred.
@@ -84,7 +92,7 @@ func NewWithGetter(allow []Allow, newGetter func(vaultURL string) (Getter, error
 	}
 	return &Source{name: "azkv", allow: allow, suffix: opts.DNSSuffix, cacheTTL: opts.CacheTTL, newGetter: newGetter,
 		keyTimeout: opts.KeyTimeout, getters: map[string]Getter{}, cache: map[string]cached{}, keyOps: map[string]KeyOps{},
-		keys: map[string]*keyEntry{}}
+		keys: map[string]*keyEntry{}, flights: map[string]*flight{}, reserved: reservedKeys(opts.ReservedKeys)}
 }
 
 // Named is the source under another name (spec 008): ref+<name>://.

@@ -373,6 +373,15 @@ func (s *Server) adminParams(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := s.now()
+	// a key in a KMS (spec 039) is read before the compare-and-set, never while the store holds the write: the
+	// version If-Match names, its params as the edit makes them - the same at every retry that is not refused
+	var memo kmsChecks
+	if current, err := s.store.Get(r.Context(), r.PathValue("name")); err == nil && !isUnwrapKey(current) &&
+		strconv.Quote(strconv.FormatInt(current.Version, 10)) == ifMatch {
+		if params, err := merged(current.Params, body); err == nil {
+			memo = s.kmsPrecheck(r.Context(), params)
+		}
+	}
 	saved, ok := s.mutate(w, r, "update", func(current *state.Secret) (*state.Secret, error) {
 		if strconv.Quote(strconv.FormatInt(current.Version, 10)) != ifMatch {
 			return nil, errPrecondition
@@ -421,7 +430,7 @@ func (s *Server) adminParams(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return nil, fmt.Errorf("%w: %v", errInvalid, err)
 		}
-		if redact, err = s.checkOperations(r.Context(), current.Type, params, redact); err != nil { // spec 039
+		if redact, err = s.checkOperations(r.Context(), current.Type, params, redact, memo); err != nil { // spec 039
 			if errors.Is(err, errKeyUnavailable) {
 				return nil, err // 503: the key's source did not answer
 			}

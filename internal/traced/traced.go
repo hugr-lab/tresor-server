@@ -156,10 +156,10 @@ func sourceOf(src material.Source) material.Source {
 
 func (s *keySource) ParseKey(where string) (material.KeyRef, error) { return s.keys.ParseKey(where) }
 
-func (s *keySource) KeyVersions(ctx context.Context, ref material.KeyRef, fresh bool) (out []material.KeyVersion, err error) {
+func (s *keySource) KeyVersions(ctx context.Context, ref material.KeyRef, how material.KeyRead) (out []material.KeyVersion, err error) {
 	ctx, sp := span(ctx, "material.key_versions", attribute.String("tresor.scheme", s.Scheme()),
-		attribute.String("tresor.source.kind", s.Kind()), attribute.Bool("tresor.fresh", fresh))
-	out, err = s.keys.KeyVersions(ctx, ref, fresh)
+		attribute.String("tresor.source.kind", s.Kind()), attribute.Int("tresor.read", int(how)))
+	out, err = s.keys.KeyVersions(ctx, ref, how)
 	end(sp, err)
 	return
 }
