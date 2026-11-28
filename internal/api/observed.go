@@ -47,6 +47,7 @@ type observation struct {
 	answered bool         // something was written: a handler that returned without an answer gave up
 	event    audit.Event  // what the handlers say: the entry, its name, a target, a version, references
 	kind     string       // a handler's own kind for its decision, over the route's (a reveal)
+	outcome  string       // a handler's own outcome, over the status's (a mint's invalid_input, rate_limited)
 	// the trace an event belongs to: the caller's (a well-formed traceparent), the service's own span when one
 	// is recorded under it, else the caller's span; none without a traceparent
 	trace trace.SpanContext
@@ -89,6 +90,12 @@ var auditKinds = map[string]string{
 	"PATCH /admin/v1/secrets/{name}/params": audit.KindWrite,
 	"GET /admin/v1/grants":                  audit.KindInspect,
 	"POST /admin/v1/refs-check":             audit.KindInspect,
+	// spec 039: the mint, and the sealed keys
+	"POST /v1/secrets/{name}/mint":                           audit.KindMint,
+	"GET /admin/v1/unwrap-keys":                              audit.KindInspect,
+	"POST /admin/v1/unwrap-keys":                             audit.KindWrite,
+	"DELETE /admin/v1/unwrap-keys/{name}":                    audit.KindDelete,
+	"DELETE /admin/v1/unwrap-keys/{name}/versions/{version}": audit.KindDelete,
 }
 
 // outcome reads an answer's status as the audit says it.
@@ -174,6 +181,9 @@ func (s *Server) finish(r *http.Request, o *observation, span trace.Span, status
 		kind = o.kind
 	}
 	result := outcome(status)
+	if o.outcome != "" && o.answered {
+		result = o.outcome
+	}
 	if !o.answered {
 		result, o.problem = "error", "abandoned" // the request ended (or the handler panicked) with no answer
 	}

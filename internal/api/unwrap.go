@@ -1,0 +1,329 @@
+package api
+
+// Operations (spec 039; tresor specs/048): a param whose value is `mint+unwrap://key/<name>` is served only by
+// POST /v1/secrets/{name}/mint - never in the material, which names it in `operations`. The key it unwraps with
+// is a sealed record of type tresor_unwrap_key (internal/unwrap), never served, made only by an administrator (the
+// host's command, or the console's import). A mint needs `use`, is rate-limited per caller and secret, and every
+// failure of the computation is the one 422 invalid_input; nothing it reads or answers is logged.
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"math"
+	"net/http"
+	"regexp"
+	"slices"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"go.opentelemetry.io/otel/attribute"
+
+	"github.com/hugr-lab/tresor-server/internal/keys"
+	"github.com/hugr-lab/tresor-server/internal/state"
+	"github.com/hugr-lab/tresor-server/internal/telemetry"
+	"github.com/hugr-lab/tresor-server/internal/unwrap"
+)
+
+// isUnwrapKey: a sealed key (spec 039), never served and never written over the protocol.
+func isUnwrapKey(sec *state.Secret) bool { return unwrap.IsType(sec.Type) }
+
+// neverServed: a record no lookup is given - a service login (spec 023), a sealed key (spec 039).
+func neverServed(sec *state.Secret) bool { return isLogin(sec) || isUnwrapKey(sec) }
+
+// errUnwrapKeyWrite is the refusal of a sealed key's write anywhere but its import.
+const errUnwrapKeyWrite = "a tresor_unwrap_key is made by `tresor-server unwrap-key import` or the console's import, never written as a secret"
+
+// computedMarker is what a client shows for an operation's param (tresor specs/048): never stored.
+const computedMarker = "computed"
+
+// operationNames are a secret's operations, sorted.
+func operationNames(params map[string]json.RawMessage) []string {
+	ops := unwrap.Operations(params)
+	out := make([]string, 0, len(ops))
+	for k := range ops {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// checkOperations checks a write's operations (spec 039): each a sealed key's reference, the key held, the
+// secret's certificates its versions'. A KMS's reference is refused by this version, as is the client's marker
+// stored back (`computed`). It answers redact without the operations: they are never material.
+func (s *Server) checkOperations(ctx context.Context, typ string, params map[string]json.RawMessage, redact []string) ([]string, error) {
+	for k, raw := range params {
+		if text, ok := stringOf(raw); ok && text == computedMarker && (k == "unwrap" || strings.EqualFold(typ, "mssql_backup_key")) {
+			return nil, fmt.Errorf("parameter %q is %q: the marker a client shows for an operation, never stored - "+
+				"write its mint+unwrap:// reference", k, computedMarker)
+		}
+	}
+	ops := unwrap.Operations(params)
+	if len(ops) == 0 {
+		return redact, nil
+	}
+	if isLogin(&state.Secret{Type: typ}) {
+		return nil, errors.New("a service login holds no operation (mint+unwrap://)")
+	}
+	names := make([]string, 0, len(ops))
+	for k := range ops {
+		names = append(names, k)
+	}
+	sort.Strings(names)
+	for _, k := range names {
+		name, err := unwrap.ParseRef(ops[k])
+		if err != nil {
+			return nil, fmt.Errorf("parameter %q %v", k, err)
+		}
+		_, versions, err := unwrap.Read(ctx, s.store, name)
+		if errors.Is(err, state.ErrNotFound) {
+			return nil, fmt.Errorf("parameter %q: no sealed key %q (tresor-server unwrap-key import)", k, name)
+		}
+		if err != nil {
+			s.log.Error("a sealed key could not be read", "key", name, "error", err.Error())
+			return nil, fmt.Errorf("parameter %q: the sealed key %q could not be read", k, name)
+		}
+		if err := unwrap.CheckSecret(params, versions, name); err != nil {
+			return nil, fmt.Errorf("parameter %q: %v", k, err)
+		}
+	}
+	return slices.DeleteFunc(slices.Clone(redact), func(k string) bool { _, op := ops[k]; return op }), nil
+}
+
+// withPublic adds a descriptor's public params (tresor specs/048), for a caller who holds `use` only: the type's,
+// as stored - never one it redacts, generates, serves by an operation or reads from a reference. params nil: they
+// are read (a list holds none).
+func (s *Server) withPublic(ctx context.Context, body map[string]any, sec *state.Secret, verbs []string,
+	params map[string]json.RawMessage) {
+	names := s.cfg.PublicParamsOf(sec.Type)
+	if len(names) == 0 || !slices.Contains(verbs, "use") || neverServed(sec) {
+		return
+	}
+	if params == nil {
+		full, err := s.store.Get(ctx, sec.Name)
+		if err != nil {
+			s.log.Warn("a secret's public params could not be read", "secret", sec.Name, "error", err.Error())
+			return
+		}
+		params = full.Params
+	}
+	refs := s.material.Refs(params)
+	gens, _ := generatorsOf(sec.Type, sec.Provider, params, refs)
+	public := map[string]json.RawMessage{}
+	for _, k := range names {
+		raw, ok := params[k]
+		redacted := slices.ContainsFunc(sec.RedactKeys, func(rk string) bool { return strings.EqualFold(rk, k) })
+		if !ok || redacted || refs[k] || gens[k] != nil || unwrap.IsOperation(raw) {
+			continue
+		}
+		public[k] = raw
+	}
+	if len(public) > 0 {
+		body["public"] = public
+	}
+}
+
+// --- the mint ------------------------------------------------------------------------------------------------
+
+// invalidInput is the one answer for an input the operation cannot compute: no cause, no step, nothing echoed.
+const invalidInput = "the input does not compute for this operation"
+
+// thumbprintText is what a context's thumbprint may be, to be audited as sent.
+var thumbprintText = regexp.MustCompile(`^[0-9A-Fa-f]{40}$`)
+
+// mintBody is a mint's request (tresor specs/048).
+type mintBody struct {
+	Param   string                     `json:"param"`
+	Input   string                     `json:"input"`
+	Context map[string]json.RawMessage `json:"context"`
+}
+
+// mintSecret is POST /v1/secrets/{name}/mint.
+func (s *Server) mintSecret(w http.ResponseWriter, r *http.Request) {
+	c := callerOf(r)
+	o := observed(r)
+	refuseInput := func(reason string) {
+		s.log.Info("a mint did not compute", "secret", r.PathValue("name"), "reason", reason) // the step, never a byte
+		telemetry.Add(r.Context(), telemetry.Operations, attribute.String("outcome", "invalid_input"))
+		o.outcome = "invalid_input"
+		problem(w, http.StatusUnprocessableEntity, "invalid_input", invalidInput)
+	}
+	sec, verbs, ok := s.visible(w, r, c, r.PathValue("name"))
+	if !ok {
+		return
+	}
+	if neverServed(sec) {
+		problem(w, http.StatusNotFound, "not_found", fmt.Sprintf("no secret %q", sec.Name))
+		return
+	}
+	if !slices.Contains(verbs, "use") {
+		s.refuse(w, c, "use")
+		return
+	}
+	full, err := s.store.Get(r.Context(), sec.Name)
+	if errors.Is(err, state.ErrNotFound) {
+		problem(w, http.StatusNotFound, "not_found", fmt.Sprintf("no secret %q", sec.Name))
+		return
+	}
+	if err != nil {
+		s.unavailable(w, "read", sec.Name, err)
+		return
+	}
+	o.event.Version = full.Version
+	var body mintBody
+	raw, err := io.ReadAll(io.LimitReader(r.Body, 96<<10+1))
+	if err != nil || len(raw) > 96<<10 || json.Unmarshal(raw, &body) != nil {
+		refuseInput("the body is not {param, input, context?}")
+		return
+	}
+	ops := unwrap.Operations(full.Params)
+	ref, declared := ops[body.Param]
+	if !declared {
+		problem(w, http.StatusNotFound, "not_found", "the secret declares no such operation")
+		return
+	}
+	o.event.Param = body.Param // one of the secret's own params
+	sum := sha256.Sum256([]byte(body.Input))
+	input, decodeErr := base64.StdEncoding.Strict().DecodeString(body.Input)
+	if decodeErr == nil {
+		sum = sha256.Sum256(input)
+	}
+	o.event.Input = "sha256:" + hex.EncodeToString(sum[:])
+	thumbprint, hasThumbprint := "", false
+	if rawTP, ok := body.Context["thumbprint"]; ok {
+		hasThumbprint = true
+		if json.Unmarshal(rawTP, &thumbprint) != nil || !thumbprintText.MatchString(thumbprint) {
+			o.event.Context = map[string]string{"thumbprint": "(not a thumbprint)"}
+			refuseInput("the context's thumbprint is not one")
+			return
+		}
+		thumbprint = strings.ToUpper(thumbprint)
+		o.event.Context = map[string]string{"thumbprint": thumbprint}
+	}
+	if wait, ok := s.mintLimit.take(c.Owner()+"\x00"+c.Actor+"\x00"+full.Name, s.now(), s.cfg.Mint.BurstOr(),
+		s.cfg.Mint.PerSecondOr()); !ok {
+		o.outcome = "rate_limited"
+		telemetry.Add(r.Context(), telemetry.Operations, attribute.String("outcome", "rate_limited"))
+		w.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(wait.Seconds()))))
+		problem(w, http.StatusTooManyRequests, "rate_limited", "too many mints of this secret: try again later")
+		return
+	}
+	if decodeErr != nil || strings.ContainsAny(body.Input, "\r\n") {
+		refuseInput("the input is not base64")
+		return
+	}
+	if len(input) == 0 || len(input) > unwrap.MaxInput {
+		refuseInput("the input's size")
+		return
+	}
+	name, err := unwrap.ParseRef(ref)
+	if err != nil {
+		s.log.Error("a stored operation cannot be served", "secret", full.Name, "param", body.Param, "error", err.Error())
+		problem(w, http.StatusInternalServerError, "service_error", "the operation cannot be served by this version")
+		return
+	}
+	_, versions, err := unwrap.Read(r.Context(), s.store, name)
+	switch {
+	case errors.Is(err, state.ErrNotFound) || errors.Is(err, keys.ErrSealed) || errors.Is(err, unwrap.ErrRecord):
+		s.log.Error("a sealed key could not be read", "secret", full.Name, "key", name, "error", err.Error())
+		problem(w, http.StatusInternalServerError, "service_error", "the operation's key does not open")
+		return
+	case err != nil:
+		s.unavailable(w, "read", full.Name, err)
+		return
+	}
+	certs, err := unwrap.CertificatesOf(full.Params)
+	candidates := unwrap.Matching(versions, certs)
+	if err != nil || len(candidates) == 0 {
+		s.log.Error("no version of the sealed key serves the secret's certificates", "secret", full.Name, "key", name)
+		problem(w, http.StatusInternalServerError, "service_error", "no version of the operation's key serves the secret's certificates")
+		return
+	}
+	// the version: the context's thumbprint's (any case), or the secret's one certificate's - never tried in turn,
+	// so a bad input costs one decryption
+	switch {
+	case hasThumbprint:
+		candidates = slices.DeleteFunc(candidates, func(v unwrap.Version) bool { return v.Thumbprint != thumbprint })
+		if len(candidates) == 0 {
+			refuseInput("the context's thumbprint is none of the secret's versions")
+			return
+		}
+	case len(certs) > 1:
+		refuseInput("no thumbprint in the context, and the secret has several certificates")
+		return
+	}
+	used := candidates[0]
+	priv, err := used.Open()
+	if err != nil {
+		s.log.Error("a sealed key's version does not open", "key", name, "version", used.Version, "error", err.Error())
+		problem(w, http.StatusInternalServerError, "service_error", "the operation's key does not open")
+		return
+	}
+	value, err := unwrap.Unwrap(priv, input)
+	if err != nil {
+		refuseInput(err.Error()) // ErrInput and its step
+		return
+	}
+	defer clear(value)
+	o.event.Thumbprint = used.Thumbprint
+	telemetry.Add(r.Context(), telemetry.Operations, attribute.String("outcome", "ok"))
+	out := map[string]any{"value": base64.StdEncoding.EncodeToString(value)}
+	if ttl := s.cfg.Mint.CacheTTLOr(); ttl > 0 {
+		out["cache_ttl"] = int64(ttl / time.Second)
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, out)
+}
+
+// mintLimiter is a token bucket per caller and secret (spec 039), in this replica's memory.
+type mintLimiter struct {
+	mu      sync.Mutex
+	buckets map[string]*bucket
+}
+
+type bucket struct {
+	tokens float64
+	at     time.Time
+}
+
+// maxBuckets: past this, full buckets (idle callers) are dropped.
+const maxBuckets = 4096
+
+// take spends one token of key's bucket; when there is none, how long until there is.
+func (l *mintLimiter) take(key string, now time.Time, burst, perSecond int) (time.Duration, bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.buckets == nil {
+		l.buckets = map[string]*bucket{}
+	}
+	refill := func(b *bucket) {
+		b.tokens = min(float64(burst), b.tokens+now.Sub(b.at).Seconds()*float64(perSecond))
+		b.at = now
+	}
+	if len(l.buckets) >= maxBuckets {
+		for k, b := range l.buckets {
+			if refill(b); b.tokens >= float64(burst) {
+				delete(l.buckets, k)
+			}
+		}
+	}
+	b := l.buckets[key]
+	if b == nil {
+		b = &bucket{tokens: float64(burst), at: now}
+		l.buckets[key] = b
+	}
+	refill(b)
+	if b.tokens < 1 {
+		return time.Duration((1 - b.tokens) / float64(perSecond) * float64(time.Second)), false
+	}
+	b.tokens--
+	return 0, true
+}

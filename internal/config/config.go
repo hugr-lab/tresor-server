@@ -42,6 +42,11 @@ type Config struct {
 	CORS CORS `yaml:"cors"`
 	// Dynamic is for generated parameters (spec 023).
 	Dynamic Dynamic `yaml:"dynamic"`
+	// Mint is for operations (spec 039; tresor specs/048): POST /v1/secrets/{name}/mint.
+	Mint Mint `yaml:"mint"`
+	// PublicParams are, by a secret's type, the params its descriptor shows (tresor specs/048 `public`): a type
+	// named here takes this list over the built-in one (mssql_backup_key's certificates and thumbprints).
+	PublicParams map[string][]string `yaml:"public_params"`
 	// Store is the reference server's encrypted file: kept only to refuse a config that still has it (an
 	// empty `store:` too: see load)
 	Store any `yaml:"store"`
@@ -127,6 +132,97 @@ type Dynamic struct {
 	// Identities: what a rule (flow rule) or a signed client (flow jwt_assertion) may use - the operator's, never
 	// an administrator's choice: each bounded to what it may be asked for.
 	Identities []Identity `yaml:"identities"`
+}
+
+// Mint bounds the mints (spec 039): a token bucket per caller and secret, and how long a client may reuse a value.
+type Mint struct {
+	// Burst: the mints a caller may make at once on one secret (default 64: a striped backup's files).
+	Burst int `yaml:"burst"`
+	// PerSecond: the bucket's refill (default 8).
+	PerSecond int `yaml:"per_second"`
+	// CacheTTL: the cache_ttl a mint answers (default 5m; 0: none - a client computes each use with a request).
+	CacheTTL *time.Duration `yaml:"cache_ttl"`
+}
+
+// The mints' defaults (spec 039).
+const (
+	DefaultMintBurst     = 64
+	DefaultMintPerSecond = 8
+	DefaultMintCacheTTL  = 5 * time.Minute
+)
+
+// BurstOr is mint.burst, or its default.
+func (m Mint) BurstOr() int {
+	if m.Burst == 0 {
+		return DefaultMintBurst
+	}
+	return m.Burst
+}
+
+// PerSecondOr is mint.per_second, or its default.
+func (m Mint) PerSecondOr() int {
+	if m.PerSecond == 0 {
+		return DefaultMintPerSecond
+	}
+	return m.PerSecond
+}
+
+// CacheTTLOr is mint.cache_ttl, or its default; 0 when set to 0.
+func (m Mint) CacheTTLOr() time.Duration {
+	if m.CacheTTL == nil {
+		return DefaultMintCacheTTL
+	}
+	return *m.CacheTTL
+}
+
+func (m Mint) validate() error {
+	if m.Burst < 0 || m.Burst > 10000 {
+		return errors.New("mint.burst is 1 to 10000 (unset: 64)")
+	}
+	if m.PerSecond < 0 || m.PerSecond > 10000 {
+		return errors.New("mint.per_second is 1 to 10000 (unset: 8)")
+	}
+	if m.CacheTTL != nil && (*m.CacheTTL < 0 || *m.CacheTTL > time.Hour) {
+		return errors.New("mint.cache_ttl is 0 (none) to 1h (unset: 5m)")
+	}
+	return nil
+}
+
+// builtinPublic are the public params by type (spec 039): what a consumer chooses by with no material fetched.
+var builtinPublic = map[string][]string{
+	"mssql_backup_key": {"certificates", "thumbprints", "certificate", "thumbprint"},
+}
+
+// PublicParamsOf are a type's public params: the configuration's for the type, else the built-in ones.
+func (c *Config) PublicParamsOf(typ string) []string {
+	for t, params := range c.PublicParams {
+		if strings.EqualFold(t, typ) {
+			return params
+		}
+	}
+	return builtinPublic[strings.ToLower(typ)]
+}
+
+// neverServed are the types no descriptor shows: a service login (spec 023), a sealed key (spec 039).
+var neverServed = []string{"tresor_service_login", "tresor_unwrap_key"}
+
+func (c *Config) validatePublicParams() error {
+	for typ, params := range c.PublicParams {
+		if strings.TrimSpace(typ) == "" {
+			return errors.New("public_params: a type's name is empty")
+		}
+		if slices.ContainsFunc(neverServed, func(t string) bool { return strings.EqualFold(t, typ) }) {
+			return fmt.Errorf("public_params: %s is never served", typ)
+		}
+		seen := map[string]bool{}
+		for _, p := range params {
+			if strings.TrimSpace(p) == "" || seen[p] {
+				return fmt.Errorf("public_params.%s: a param's name is empty, or given twice", typ)
+			}
+			seen[p] = true
+		}
+	}
+	return nil
 }
 
 // Identity is a workload identity, or a client's signing key, a service login may use (spec 023).
@@ -808,6 +904,12 @@ func (c *Config) validate() error {
 		return errors.New("dynamic.margin is 0 to 1h")
 	}
 	if err := c.validateIdentities(); err != nil {
+		return err
+	}
+	if err := c.Mint.validate(); err != nil {
+		return err
+	}
+	if err := c.validatePublicParams(); err != nil {
 		return err
 	}
 	for _, h := range c.Dynamic.LoginHosts {
