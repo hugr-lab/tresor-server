@@ -260,6 +260,11 @@ jobs:
         run: |
           set -o pipefail   # a failing script must fail the step, whatever the summary line says
           scripts/ci/conformance.sh _tresor "${{ matrix.state }}" 2>&1 | tee conformance.log
-          _tresor/scripts/ci/assert_ran.sh conformance.log 5 66 'require-env TRESOR_CONFORMANCE'
+          # memory keeps nothing across processes: no unwrap key imported before the service, so no mint.test there
+          if [ "${{ matrix.state }}" = memory ]; then
+            _tresor/scripts/ci/assert_ran.sh conformance.log 6 90 'require-env TRESOR_CONFORMANCE_([^M]|M[^I])'
+          else
+            _tresor/scripts/ci/assert_ran.sh conformance.log 7 120 'require-env TRESOR_CONFORMANCE'
+          fi
           grep -q "the reference server's tests passed" conformance.log
           grep -q "private_key_jwt: a node logged in to Keycloak with its key" conformance.log
