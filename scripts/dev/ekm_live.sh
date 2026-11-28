@@ -17,7 +17,7 @@
 #   scripts/dev/ekm_live.sh down    # delete the group and the Entra app, purge the vault, remove the local files
 #
 # Environment: AZURE_SUBSCRIPTION (default: the az CLI's), TRESOR_LIVE_RG (tresor-server-ekm), TRESOR_LIVE_LOCATION
-# (northeurope), TRESOR_EKM_SIZE (Standard_D4s_v5), TRESOR_EKM_IMAGE (a URN; default: the latest
+# (northeurope), TRESOR_EKM_SIZE (Standard_D4s_v4: this subscription has no DSv5 quota in northeurope), TRESOR_EKM_IMAGE (a URN; default: the latest
 # MicrosoftSQLServer:sql2022-ws2022:sqldev-gen2, resolved at run time), TRESOR_EKM_CONNECTOR_URL (the Connector's
 # MSI; default: the Download Center's current file, below).
 #
@@ -29,13 +29,13 @@
 # The group is tagged tresor-live=ekm, tresor-vault=<vault> and, once the app is made, tresor-ekm-app=<appId>; down
 # deletes only a group so tagged, only the app its tag names, and purges only the vault its tag names.
 #
-# Cost (northeurope, pay as you go, 2026 list prices, approximate): the VM D4s_v5 with the Windows licence about
+# Cost (northeurope, pay as you go, 2026 list prices, approximate): the VM D4s_v4 with the Windows licence about
 # $0.38/h (SQL Server Developer is free), its 127 GiB Premium SSD OS disk about $0.03/h, a Standard public IP $0.005/h;
 # the vault, the keys and the storage are cents a day. About $0.42/h, $10/day: run down when the measuring is done.
 set -euo pipefail
 rg="${TRESOR_LIVE_RG:-tresor-server-ekm}"
 location="${TRESOR_LIVE_LOCATION:-northeurope}"
-size="${TRESOR_EKM_SIZE:-Standard_D4s_v5}"
+size="${TRESOR_EKM_SIZE:-Standard_D4s_v4}"
 # SQL Server Connector for Microsoft Azure Key Vault, Download Center id 45344
 # (https://www.microsoft.com/en-us/download/details.aspx?id=45344; the Learn article links it as
 # https://go.microsoft.com/fwlink/p/?LinkId=521700): version 15.0.2000.440, published 2026-03-17. The URL carries the
