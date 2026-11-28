@@ -5,7 +5,7 @@
 #
 #   scripts/ci/tresor_checkout.sh <dir> [--submodules]    # --submodules: to build it (duckdb, ...)
 set -euo pipefail
-TRESOR_COMMIT=b2937ac5f901908cf0de179a9027e133c6b3b37f # tresor v0.1.1 (as in DuckDB's community extensions)
+TRESOR_COMMIT=f6cbfd03a6e98b285e6829dfe012c51ec1ca7ccf # tresor main after specs/048 (computed parameters, #94): its mint.test; unreleased
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 dest="${1:?usage: tresor_checkout.sh <dir> [--submodules]}"
 
