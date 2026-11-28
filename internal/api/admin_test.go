@@ -216,13 +216,13 @@ func TestRefsCheckAndService(t *testing.T) {
 		t.Fatalf("%d %s", r.status, r.body)
 	}
 	// the protocol's capabilities as discovery names them; token_exchange where an issuer exchanges
-	if caps := fmt.Sprint(svc["capabilities"]); caps != "[annotate delegation dynamic variables write token_exchange]" {
+	if caps := fmt.Sprint(svc["capabilities"]); caps != "[annotate delegation dynamic mint variables write token_exchange]" {
 		t.Fatalf("capabilities: %s", caps)
 	}
 	plain := newFixtureWith(t, "", false)
 	withConsole(plain)
 	pr := plain.do("GET", "/admin/v1/service", plain.admin, "")
-	if caps := fmt.Sprint(pr.json(t)["capabilities"]); caps != "[annotate delegation dynamic variables write]" {
+	if caps := fmt.Sprint(pr.json(t)["capabilities"]); caps != "[annotate delegation dynamic mint variables write]" {
 		t.Fatalf("with no exchange client: %d %s", pr.status, pr.body)
 	}
 	if strings.Contains(string(r.body), "TRESOR_TEST_EXCHANGE") {

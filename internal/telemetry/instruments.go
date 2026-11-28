@@ -25,6 +25,7 @@ var (
 	KEKDuration, _    = meter.Float64Histogram("tresor.kek.duration", metric.WithUnit("s"), metric.WithDescription("KEK operation duration"))
 	References, _     = meter.Int64Counter("tresor.references", metric.WithDescription("references resolved, by scheme and outcome"))
 	Mints, _          = meter.Int64Counter("tresor.mint", metric.WithDescription("tokens minted for callers, by outcome"))
+	Operations, _     = meter.Int64Counter("tresor.mint.operations", metric.WithDescription("mints of an operation (spec 039), by outcome"))
 	StateConflicts, _ = meter.Int64Counter("tresor.state.conflicts", metric.WithDescription("compare-and-set writes lost and run again"))
 	StateLeftOut, _   = meter.Int64Counter("tresor.state.left_out", metric.WithDescription("resources a list left out (their MAC)"))
 )

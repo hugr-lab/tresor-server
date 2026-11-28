@@ -7,10 +7,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/hugr-lab/tresor-server/internal/keys"
 	"github.com/hugr-lab/tresor-server/internal/material"
 	"github.com/hugr-lab/tresor-server/internal/state"
+	"github.com/hugr-lab/tresor-server/internal/unwrap"
 )
 
 // Finding is one reference that would not resolve, or an entry that does not open: Param "-" then.
@@ -26,6 +28,7 @@ type Finding struct {
 // end, stops the run - an outage is no finding.
 func Run(ctx context.Context, st state.Store, r *material.Resolver, resolve bool, found func(Finding)) (int, error) {
 	checked := 0
+	keyVersions := map[string][]unwrap.Version{} // the sealed keys read, by name (spec 039)
 	for _, ns := range []struct {
 		kind  string
 		store state.Store
@@ -58,7 +61,55 @@ func Run(ctx context.Context, st state.Store, r *material.Resolver, resolve bool
 			for _, f := range findings {
 				found(Finding{Kind: ns.kind, Name: d.Name, Param: f.Param, Reason: f.Err.Error()})
 			}
+			if ns.kind == "secret" && !unwrap.IsType(sec.Type) {
+				for _, f := range operations(ctx, st, sec, keyVersions) {
+					found(Finding{Kind: ns.kind, Name: d.Name, Param: f[0], Reason: f[1]})
+				}
+			}
 		}
 	}
 	return checked, nil
+}
+
+// operations are a secret's mint+unwrap:// params that would not serve (spec 039): a reference this version does
+// not serve, a sealed key not held (or that does not read), a certificate of the secret no version holds.
+func operations(ctx context.Context, st state.Store, sec *state.Secret, read map[string][]unwrap.Version) [][2]string {
+	var out [][2]string
+	ops := unwrap.Operations(sec.Params)
+	params := make([]string, 0, len(ops))
+	for k := range ops {
+		params = append(params, k)
+	}
+	slices.Sort(params)
+	for _, param := range params {
+		name, err := unwrap.ParseRef(ops[param])
+		if err != nil {
+			out = append(out, [2]string{param, "the reference " + err.Error()})
+			continue
+		}
+		versions, ok := read[name]
+		if !ok {
+			_, versions, err = unwrap.Read(ctx, st, name)
+			switch {
+			case errors.Is(err, state.ErrNotFound):
+				out = append(out, [2]string{param, fmt.Sprintf("no sealed key %q", name)})
+				continue
+			case err != nil:
+				out = append(out, [2]string{param, fmt.Sprintf("the sealed key %q does not read: %v", name, err)})
+				continue
+			}
+			read[name] = versions
+		}
+		certs, err := unwrap.CertificatesOf(sec.Params)
+		if err != nil {
+			out = append(out, [2]string{param, err.Error()})
+			continue
+		}
+		for _, c := range certs {
+			if len(unwrap.Matching(versions, [][]byte{c})) == 0 {
+				out = append(out, [2]string{param, fmt.Sprintf("the certificate %s is no version of the sealed key %q", unwrap.Thumbprint(c), name)})
+			}
+		}
+	}
+	return out
 }

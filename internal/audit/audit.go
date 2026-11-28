@@ -83,9 +83,15 @@ type Event struct {
 	Target    string    `json:"target,omitempty"` // a grant's principal
 	Version   int64     `json:"version,omitempty"`
 	Refs      []Ref     `json:"references,omitempty"`
-	TraceID   string    `json:"trace_id,omitempty"`
-	SpanID    string    `json:"span_id,omitempty"`
-	RequestID string    `json:"request_id,omitempty"`
+	// a mint's (spec 039): the operation's param, the key's version used (its certificate's thumbprint), the
+	// input's SHA-256 (sha256:<hex>) and the context it was sent with - never the input or the value
+	Param      string            `json:"param,omitempty"`
+	Thumbprint string            `json:"thumbprint,omitempty"`
+	Input      string            `json:"input,omitempty"`
+	Context    map[string]string `json:"context,omitempty"`
+	TraceID    string            `json:"trace_id,omitempty"`
+	SpanID     string            `json:"span_id,omitempty"`
+	RequestID  string            `json:"request_id,omitempty"`
 }
 
 // Auditor writes events at its level. Safe for concurrent use.
@@ -155,6 +161,12 @@ func record(e Event) otellog.Record {
 	add("tresor.name", e.Name)
 	add("tresor.target", e.Target)
 	add("tresor.request_id", e.RequestID)
+	add("tresor.param", e.Param)
+	add("tresor.thumbprint", e.Thumbprint)
+	add("tresor.input", e.Input)
+	for k, v := range e.Context {
+		add("tresor.context."+k, v)
+	}
 	if len(e.Roles) > 0 {
 		kv = append(kv, attribute.StringSlice("tresor.roles", e.Roles))
 	}

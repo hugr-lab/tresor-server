@@ -66,6 +66,11 @@ func (s *Server) consoleRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /admin/v1/grants", s.authed(s.admin(s.adminGrants)))
 	mux.HandleFunc("POST /admin/v1/refs-check", s.authed(s.admin(s.adminRefsCheck)))
 	mux.HandleFunc("GET /admin/v1/logins", s.authed(s.admin(s.adminLogins)))
+	// the sealed keys (spec 039): their import, versions and deletes
+	mux.HandleFunc("GET /admin/v1/unwrap-keys", s.authed(s.admin(s.adminUnwrapKeys)))
+	mux.HandleFunc("POST /admin/v1/unwrap-keys", s.authed(s.admin(s.adminImportUnwrapKey)))
+	mux.HandleFunc("DELETE /admin/v1/unwrap-keys/{name}", s.authed(s.admin(s.adminDeleteUnwrapKey)))
+	mux.HandleFunc("DELETE /admin/v1/unwrap-keys/{name}/versions/{version}", s.authed(s.admin(s.adminDeleteUnwrapKey)))
 }
 
 // admin lets administrators through, calling directly: never a server acting for one (a delegation grant).
@@ -274,6 +279,9 @@ func (s *Server) adminShape(w http.ResponseWriter, r *http.Request) {
 		o.kind = audit.KindReveal
 	}
 	sec, err := ns.Get(r.Context(), name)
+	if err == nil && isUnwrapKey(sec) { // its own screen (spec 039): never a secret's shape
+		err = state.ErrNotFound
+	}
 	if errors.Is(err, state.ErrNotFound) {
 		problem(w, http.StatusNotFound, "not_found", fmt.Sprintf("no %s %q", kind, name))
 		return
@@ -411,6 +419,9 @@ func (s *Server) adminParams(w http.ResponseWriter, r *http.Request) {
 		}
 		redact, err = s.material.CheckWrite(current.Provider, claimsStoodIn(current.Type, params), redact)
 		if err != nil {
+			return nil, fmt.Errorf("%w: %v", errInvalid, err)
+		}
+		if redact, err = s.checkOperations(r.Context(), current.Type, params, redact); err != nil { // spec 039
 			return nil, fmt.Errorf("%w: %v", errInvalid, err)
 		}
 		next := *current

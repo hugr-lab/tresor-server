@@ -1,0 +1,72 @@
+[
+ {
+  "name": "enc_sample__backup_key__20",
+  "sample": "test/data/backup/encryption/enc_sample.bak",
+  "what": "backup key",
+  "certificate_der": "test/data/backup/encryption/sample_enc_cert.cer",
+  "private_key_pvk": "test/data/backup/encryption/sample_enc_cert.pvk",
+  "pvk_password_file": "test/data/backup/encryption/pvk_password",
+  "thumbprint": "9C82C6069FDE173E437E9EDD304DC6F4111246EF",
+  "file_offset_of_u32_20": 20,
+  "modulus_bits": 3072,
+  "wrapped_hex_as_in_backup": "114bf2768aefb0b980b69bdad0ff8caf3930a001b3203efd0647e06a81f262bd26015990e537febf249dea7d5ab171a7facc131700a76bdfda26de44eadb09cfb4773cd66b0906c23eb380611ef09288f9d80b4a3412bd8ee30dda32847e834fd811b99bce307a94815ae008fad9bf0a27cf61e886deb1d712660f60e9e1ca238b5016fe689d503a5317e1b6c2a0c3313a086a17631c8122dc7e12da4494c7ae327ee59042f63624baf52066c96331503a67719719645a16ca470b856e20ff5b62e9346694100cdefb0ba92e9f0f72ffade35868b59a13262b0fb416f017d5c80b8950f01537f473a0224b56df2e20d16e0637fa80a15ffee9ca393b39052902aa65aeccad0378c51c69e392e6385ff946b1765fdeed28804bd13890c5bce886143e721f10487e7496eb3e387024ecae5d8607bec4faf4661424fe852c4f208a60047245b1c426684d2d2298911adea8d96e036f5427fcdf265f45f6581f6f02efb57a83b305fbf5b41974c89afabe35ee8690386bcda14fd6734d703799335c",
+  "plaintextkeyblob_hex": "080200001066000020000000400871fb28eb3bc7d338405cf534da5f1162c31bf26807bcab9f7248d1872856",
+  "aiKeyAlg": "0x6610"
+ },
+ {
+  "name": "tde_sample__tde_dek__11460",
+  "sample": "test/data/backup/encryption/tde_sample.bak",
+  "what": "TDE DEK",
+  "certificate_der": "test/data/backup/encryption/sample_tde_cert.cer",
+  "private_key_pvk": "test/data/backup/encryption/sample_tde_cert.pvk",
+  "pvk_password_file": "test/data/backup/encryption/pvk_password",
+  "thumbprint": "0F77E08D6880342520D92875966594232846F9B6",
+  "file_offset_of_u32_20": 11460,
+  "modulus_bits": 3072,
+  "wrapped_hex_as_in_backup": "ff3f574d636e3877c8c66c72e76f4973ad8538b2a45042bc8231172b477f9614ab2b0326ee68c5bae4d04af2fc9e532f286cf8444fffec6c36d807623f1f6fda123fc21e9d2b443e872c665e5a54877db6271d55c3d31f512e30013b1ed11ae283293b63e40377a6697353e996d5793f948844b8aead761d5c3fa4994cbc303d222911cc263490bb40eaae2ac1652f733020e975988f4d16a5add2578f60ae8f07c5797e0e2e389909db005cfcc7b43947a11681106700663d963127c7fa6df373af1f765da552dfa1d9e1b5a14868e6a5f87e227b6f798cac63d3eb57340c27cce2acc099e6635c3d6b60e5d818d5fbbed8dfbd2d667f2e0f914a408d21c07b565093c754522728f44bf2837dc8b2c12b8fc7f025b5056e2c017281b2befe076827b5d053def9d3024148a1e76f4c641c2e59a6fb509cd514819f6ffd66023755dde326cbc1ed2754b8462e385afda4c2dca51e59161ea84c7abac95ebfda8a49929f43be100919b9d51bce84078066ce45b574ff669d64e1a80b81f958edb0",
+  "plaintextkeyblob_hex": "080200001066000020000000ed29b5aa6a01ac33541171db2bf8953fdaa2d9df616194409dd7a1d330983c6d",
+  "aiKeyAlg": "0x6610"
+ },
+ {
+  "name": "tde_sample_xpress__tde_dek__532",
+  "sample": "test/data/backup/encryption/tde_sample_xpress.bak",
+  "what": "TDE DEK",
+  "certificate_der": "test/data/backup/encryption/sample_tde_cert.cer",
+  "private_key_pvk": "test/data/backup/encryption/sample_tde_cert.pvk",
+  "pvk_password_file": "test/data/backup/encryption/pvk_password",
+  "thumbprint": "0F77E08D6880342520D92875966594232846F9B6",
+  "file_offset_of_u32_20": 532,
+  "modulus_bits": 3072,
+  "wrapped_hex_as_in_backup": "ff3f574d636e3877c8c66c72e76f4973ad8538b2a45042bc8231172b477f9614ab2b0326ee68c5bae4d04af2fc9e532f286cf8444fffec6c36d807623f1f6fda123fc21e9d2b443e872c665e5a54877db6271d55c3d31f512e30013b1ed11ae283293b63e40377a6697353e996d5793f948844b8aead761d5c3fa4994cbc303d222911cc263490bb40eaae2ac1652f733020e975988f4d16a5add2578f60ae8f07c5797e0e2e389909db005cfcc7b43947a11681106700663d963127c7fa6df373af1f765da552dfa1d9e1b5a14868e6a5f87e227b6f798cac63d3eb57340c27cce2acc099e6635c3d6b60e5d818d5fbbed8dfbd2d667f2e0f914a408d21c07b565093c754522728f44bf2837dc8b2c12b8fc7f025b5056e2c017281b2befe076827b5d053def9d3024148a1e76f4c641c2e59a6fb509cd514819f6ffd66023755dde326cbc1ed2754b8462e385afda4c2dca51e59161ea84c7abac95ebfda8a49929f43be100919b9d51bce84078066ce45b574ff669d64e1a80b81f958edb0",
+  "plaintextkeyblob_hex": "080200001066000020000000ed29b5aa6a01ac33541171db2bf8953fdaa2d9df616194409dd7a1d330983c6d",
+  "aiKeyAlg": "0x6610"
+ },
+ {
+  "name": "tde_sample_enc__backup_key__20",
+  "sample": "test/data/backup/encryption/tde_sample_enc.bak",
+  "what": "backup key",
+  "certificate_der": "test/data/backup/encryption/sample_enc_cert.cer",
+  "private_key_pvk": "test/data/backup/encryption/sample_enc_cert.pvk",
+  "pvk_password_file": "test/data/backup/encryption/pvk_password",
+  "thumbprint": "9C82C6069FDE173E437E9EDD304DC6F4111246EF",
+  "file_offset_of_u32_20": 20,
+  "modulus_bits": 3072,
+  "wrapped_hex_as_in_backup": "c3887ae52e5db07ce81c9d0b34b63d04d4cd91aa72b741013173ef9289d7e41b947bfe4e85d452b757f454ab46b36daa0e4a6b47e3e0d5b19225462beec3973afeacdb7f8fff2d417ce29f66a6148670c4bb6bc3a341d4aef514d455cac517d218a5ca679a34c11469f1d1a8bb77a2342e8d7e758e037ee20a57bea1808c9e20cd322636fe8cd818a768e4565529d325870cdb5c2e9bc461fc6047b6c9eb9963a5afb77dccdc0d0e2b2e19229e605c7baa8004660f337513778b6d8899b7aca2c6aacf7e304cb6062dfd136d28978c8386be126d8ab999dcdad4eca25bd64a010081a80bfc836c0835c548513b3272c833ae3d77253f04713b6275bbc693ec9f3de4f1ba4f4484a051c2210f303c68a2b4b4efd962b5a41130b5b654059867710d6f2024e1f061e9bd85080709f7058a69ae23ce9d9779cd32deefcf2bea7068b17a12f911ae985e63281ddf198546e00b4a5ac5c74f28926e16dac2b151d33a3a5611d0792b7d2a3eb479434d7529e95e6d462abf9d54ef1fc43e246276e946",
+  "plaintextkeyblob_hex": "08020000106600002000000028fc13ada7ed8bfa8adb2b5f6070d6d75383656fabac6ca7ff9f9d3808d94120",
+  "aiKeyAlg": "0x6610"
+ },
+ {
+  "name": "tde_sample_enc__tde_dek__532",
+  "sample": "test/data/backup/encryption/tde_sample_enc.bak",
+  "what": "TDE DEK",
+  "certificate_der": "test/data/backup/encryption/sample_tde_cert.cer",
+  "private_key_pvk": "test/data/backup/encryption/sample_tde_cert.pvk",
+  "pvk_password_file": "test/data/backup/encryption/pvk_password",
+  "thumbprint": "0F77E08D6880342520D92875966594232846F9B6",
+  "file_offset_of_u32_20": 532,
+  "modulus_bits": 3072,
+  "wrapped_hex_as_in_backup": "ff3f574d636e3877c8c66c72e76f4973ad8538b2a45042bc8231172b477f9614ab2b0326ee68c5bae4d04af2fc9e532f286cf8444fffec6c36d807623f1f6fda123fc21e9d2b443e872c665e5a54877db6271d55c3d31f512e30013b1ed11ae283293b63e40377a6697353e996d5793f948844b8aead761d5c3fa4994cbc303d222911cc263490bb40eaae2ac1652f733020e975988f4d16a5add2578f60ae8f07c5797e0e2e389909db005cfcc7b43947a11681106700663d963127c7fa6df373af1f765da552dfa1d9e1b5a14868e6a5f87e227b6f798cac63d3eb57340c27cce2acc099e6635c3d6b60e5d818d5fbbed8dfbd2d667f2e0f914a408d21c07b565093c754522728f44bf2837dc8b2c12b8fc7f025b5056e2c017281b2befe076827b5d053def9d3024148a1e76f4c641c2e59a6fb509cd514819f6ffd66023755dde326cbc1ed2754b8462e385afda4c2dca51e59161ea84c7abac95ebfda8a49929f43be100919b9d51bce84078066ce45b574ff669d64e1a80b81f958edb0",
+  "plaintextkeyblob_hex": "080200001066000020000000ed29b5aa6a01ac33541171db2bf8953fdaa2d9df616194409dd7a1d330983c6d",
+  "aiKeyAlg": "0x6610"
+ }
+]

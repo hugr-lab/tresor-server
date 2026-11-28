@@ -5,6 +5,7 @@ import { buildRef, parseRef, allowed } from './refs'
 import { ident, sqlPreview } from './sql'
 import { ago } from './time'
 import { localPath } from './paths'
+import { certificateField, importBody, toBase64, usedBy } from './unwrapkeys'
 import type { Source } from './types'
 
 const vault: Source = { name: 'vault-us', kind: 'vault', named: true, connection: '', allow: ['secret/duckdb/*'], cache_ttl: '0s' }
@@ -181,5 +182,25 @@ describe('localPath (the return after a sign-in)', () => {
       '/secrets/\\evil', '/a\nb', '/a\tb', '/a\u0000b', '/a\u007fb', undefined]) {
       expect(localPath(p)).toBeUndefined()
     }
+  })
+})
+
+describe('backup keys (spec 039)', () => {
+  it('sends a DER certificate as base64, a PEM as its text, the key as base64', () => {
+    const der = new Uint8Array([0x30, 0x82, 0x01, 0xff, 0x00])
+    expect(certificateField(der)).toBe('MIIB/wA=')
+    const pem = '-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n'
+    expect(certificateField(new TextEncoder().encode(pem))).toBe(pem)
+    const big = new Uint8Array(100000).fill(65)
+    expect(atob(toBase64(big)).length).toBe(100000)
+    expect(importBody(' backup ', der, new Uint8Array([1, 2]), 'pw')).toEqual({ name: 'backup', certificate: 'MIIB/wA=', key: 'AQI=', password: 'pw' })
+  })
+  it('names the secrets a key or a version is used by', () => {
+    const key = { name: 'k', owner: '', created_at: '', updated_at: '', referenced_by: ['a'],
+      versions: [{ version: 2, thumbprint: 'X', bits: 2048, created_at: '', referenced_by: [] },
+        { version: 1, thumbprint: 'Y', bits: 3072, created_at: '', referenced_by: ['a'] }] }
+    expect(usedBy(key)).toEqual(['a'])
+    expect(usedBy(key, 2)).toEqual([])
+    expect(usedBy(key, 1)).toEqual(['a'])
   })
 })
