@@ -24,6 +24,3 @@ policy:
   admins: [role:secrets_admin, client:etl]
   actors:                                    # servers that may act for users (tresor specs/007, 009)
     - {principal: client:acl-node, verbs: [use, create, update, delete, annotate, grant]}   # admins manage through it
-# tresor's mint.test chooses its backup keys by their public params: the operator's, by type (spec 039)
-public_params:
-  mssql_backup_key: [certificates, thumbprints, certificate, thumbprint]

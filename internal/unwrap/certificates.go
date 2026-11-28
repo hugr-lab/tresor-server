@@ -1,8 +1,9 @@
 package unwrap
 
+// A secret's certificates (tresor specs/048, whatever its type): the allow-list of the keys that serve it.
+
 import (
 	"bytes"
-	"crypto/rsa"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
@@ -10,104 +11,8 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strconv"
 	"strings"
-	"time"
 )
-
-// ParamVersions is the record's one param: its versions, sealed and redacted - every certificate's key the name
-// holds (a rotation adds one; the old backups still need the old).
-const ParamVersions = "versions"
-
-// ParamNextVersion is the number the next version gets: monotonic, never one a deleted version had.
-const ParamNextVersion = "next_version"
-
-// NextVersion is a record's next version number: its own, at least one past every version it holds.
-func NextVersion(params map[string]json.RawMessage, versions []Version) int {
-	next := 1
-	if text, ok := textOf(params[ParamNextVersion]); ok {
-		if n, err := strconv.Atoi(text); err == nil {
-			next = n
-		}
-	}
-	for _, v := range versions {
-		next = max(next, v.Version+1)
-	}
-	return next
-}
-
-// Version is one certificate and its key, in a record.
-type Version struct {
-	Version     int       `json:"version"` // 1..n, the service's
-	Certificate []byte    `json:"certificate"`
-	Thumbprint  string    `json:"thumbprint"`
-	Bits        int       `json:"bits"`
-	PrivateKey  []byte    `json:"private_key,omitempty"` // PKCS#8 DER; never in an Info
-	CreatedAt   time.Time `json:"created_at"`
-}
-
-// Info is a version as it may be shown: never its key.
-func (v Version) Info() Version {
-	v.PrivateKey = nil
-	return v
-}
-
-// Versions reads a record's versions, newest first; each one's thumbprint is its certificate's.
-func Versions(params map[string]json.RawMessage) ([]Version, error) {
-	text, ok := textOf(params[ParamVersions])
-	if !ok {
-		return nil, errors.New("the sealed key holds no versions")
-	}
-	var out []Version
-	if err := json.Unmarshal([]byte(text), &out); err != nil || len(out) == 0 {
-		return nil, errors.New("the sealed key's versions do not read")
-	}
-	for _, v := range out {
-		if v.Thumbprint != Thumbprint(v.Certificate) {
-			return nil, fmt.Errorf("the sealed key's version %d: its thumbprint is not its certificate's", v.Version)
-		}
-	}
-	slices.SortFunc(out, func(a, b Version) int { return b.Version - a.Version })
-	return out, nil
-}
-
-// encodeVersions is the record's params: its versions, and the next version's number.
-func encodeVersions(versions []Version, next int) (map[string]json.RawMessage, error) {
-	data, err := json.Marshal(versions)
-	if err != nil {
-		return nil, errors.New("the sealed key's versions could not be written")
-	}
-	defer clear(data)
-	raw, err := json.Marshal(string(data))
-	if err != nil {
-		return nil, errors.New("the sealed key's versions could not be written")
-	}
-	nextRaw, _ := json.Marshal(strconv.Itoa(next))
-	return map[string]json.RawMessage{ParamVersions: raw, ParamNextVersion: nextRaw}, nil
-}
-
-// Open is a version's key, checked again to be its certificate's (one that does not open is an error, never an
-// empty key).
-func (v Version) Open() (*rsa.PrivateKey, error) {
-	parsed, err := x509.ParsePKCS8PrivateKey(v.PrivateKey)
-	if err != nil {
-		return nil, fmt.Errorf("the sealed key's version %d does not parse", v.Version)
-	}
-	priv, ok := parsed.(*rsa.PrivateKey)
-	if !ok {
-		return nil, fmt.Errorf("the sealed key's version %d is not RSA", v.Version)
-	}
-	cert, err := x509.ParseCertificate(v.Certificate)
-	if err != nil {
-		return nil, fmt.Errorf("the sealed key's version %d: its certificate does not parse", v.Version)
-	}
-	if pub, ok := cert.PublicKey.(*rsa.PublicKey); !ok || !pub.Equal(&priv.PublicKey) {
-		return nil, fmt.Errorf("the sealed key's version %d: its key is not its certificate's", v.Version)
-	}
-	return priv, nil
-}
-
-// --- a secret's certificates -----------------------------------------------------------------------------------
 
 // The params of a secret an unwrap serves (tresor specs/048, whatever its type): one certificate or a list, and their
 // thumbprints.
@@ -231,27 +136,10 @@ func CertificatesOf(params map[string]json.RawMessage) ([][]byte, error) {
 	return out, nil
 }
 
-// Matching are the record's versions whose certificate is one of certs, newest first.
-func Matching(versions []Version, certs [][]byte) []Version {
-	var out []Version
-	for _, v := range versions {
-		if slices.ContainsFunc(certs, func(c []byte) bool { return bytes.Equal(c, v.Certificate) }) {
-			out = append(out, v)
-		}
-	}
-	return out
-}
-
-// CheckSecret checks, at a write, a secret whose param unwraps with a record's versions: it names at least one
-// certificate, each one a version's; a thumbprint is its certificate's - `thumbprint` the `certificate`'s,
-// `thumbprints` the `certificates`' in the same order.
-func CheckSecret(params map[string]json.RawMessage, versions []Version, keyName string) error {
-	return CheckSecretBy(params, func(c []byte) bool { return len(Matching(versions, [][]byte{c})) > 0 },
-		fmt.Sprintf("the sealed key %q", keyName))
-}
-
-// CheckSecretBy is CheckSecret for a key whose versions held says (a KMS's: by their public keys); key names it
-// in the refusal.
+// CheckSecretBy checks a secret whose param unwraps with a key - held says it serves a certificate (a held key's by
+// its public key, a KMS's versions by theirs) - for the references check (an operator's: a write checks no value);
+// key names it in the finding. The secret names at least one certificate, each one served; a thumbprint is its
+// certificate's - `thumbprint` the `certificate`'s, `thumbprints` the `certificates`' in the same order.
 func CheckSecretBy(params map[string]json.RawMessage, held func(cert []byte) bool, key string) error {
 	certs, err := CertificatesOf(params)
 	if err != nil {
@@ -262,7 +150,7 @@ func CheckSecretBy(params map[string]json.RawMessage, held func(cert []byte) boo
 	}
 	for _, c := range certs {
 		if !held(c) {
-			return fmt.Errorf("the certificate %s is no version of %s", Thumbprint(c), key)
+			return fmt.Errorf("the certificate %s matches no key of %s", Thumbprint(c), key)
 		}
 	}
 	for _, pair := range [][2]string{{SecretCertificate, SecretThumbprint}, {SecretCertificates, SecretThumbprints}} {

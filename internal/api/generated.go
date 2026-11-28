@@ -304,7 +304,7 @@ func generatorsOf(typ, provider string, params map[string]json.RawMessage, refs 
 	}
 	sort.Strings(keys) // the same error for the same secret
 	for _, key := range keys {
-		if refs[key] || unwrap.IsOperation(params[key]) { // an operation is served by a mint (spec 039)
+		if refs[key] || unwrap.IsOperation(key, params[key]) { // an operation: served as stored, computed by a mint (spec 039)
 			continue
 		}
 		_, _, err := walkStrings(params[key], func(s string) (string, bool, error) {

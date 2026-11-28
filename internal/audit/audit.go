@@ -83,10 +83,12 @@ type Event struct {
 	Target    string    `json:"target,omitempty"` // a grant's principal
 	Version   int64     `json:"version,omitempty"`
 	Refs      []Ref     `json:"references,omitempty"`
-	// a mint's (spec 039): the operation's param, the key's version used (its certificate's thumbprint), the
-	// input's SHA-256 (sha256:<hex>) and the context it was sent with - never the input or the value
+	// a mint's (spec 039): the operation's param, the key used (its certificate's thumbprint, its modulus' bits, the padding that served),
+	// the input's SHA-256 (sha256:<hex>) and the context it was sent with - never the key, the input or the value
 	Param      string            `json:"param,omitempty"`
 	Thumbprint string            `json:"thumbprint,omitempty"`
+	Bits       int               `json:"bits,omitempty"`
+	Padding    string            `json:"padding,omitempty"` // the padding that served: oaep-sha256, pkcs1v15
 	Input      string            `json:"input,omitempty"`
 	Context    map[string]string `json:"context,omitempty"`
 	TraceID    string            `json:"trace_id,omitempty"`
@@ -163,6 +165,7 @@ func record(e Event) otellog.Record {
 	add("tresor.request_id", e.RequestID)
 	add("tresor.param", e.Param)
 	add("tresor.thumbprint", e.Thumbprint)
+	add("tresor.padding", e.Padding)
 	add("tresor.input", e.Input)
 	for k, v := range e.Context {
 		add("tresor.context."+k, v)
@@ -172,6 +175,9 @@ func record(e Event) otellog.Record {
 	}
 	if e.Version != 0 {
 		kv = append(kv, attribute.Int64("tresor.version", e.Version))
+	}
+	if e.Bits != 0 {
+		kv = append(kv, attribute.Int("tresor.bits", e.Bits))
 	}
 	for i, ref := range e.Refs {
 		kv = append(kv, attribute.String(fmt.Sprintf("tresor.references.%d", i), ref.Param+" "+ref.Ref+" "+ref.Version))

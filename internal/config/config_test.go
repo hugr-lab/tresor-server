@@ -869,8 +869,8 @@ func TestIgnoreRolesPatterns(t *testing.T) {
 	}
 }
 
-// spec 039: mint's bounds and their defaults; public params only as configured - the service knows no type
-func TestMintAndPublicParams(t *testing.T) {
+// spec 039: mint's bounds and their defaults; no public params - the service knows no type (the owner, 2026-11-28)
+func TestMint(t *testing.T) {
 	cfg, err := Parse([]byte(good))
 	if err != nil {
 		t.Fatal(err)
@@ -878,31 +878,19 @@ func TestMintAndPublicParams(t *testing.T) {
 	if cfg.Mint.BurstOr() != 64 || cfg.Mint.PerSecondOr() != 8 || cfg.Mint.CacheTTLOr() != 5*time.Minute {
 		t.Fatalf("the defaults: %+v", cfg.Mint)
 	}
-	if p := cfg.PublicParamsOf("mssql_backup_key"); p != nil {
-		t.Fatalf("public params with none configured: %v", p)
-	}
-	cfg, err = Parse([]byte(good + "mint: {burst: 4, per_second: 1, cache_ttl: 0s}\npublic_params:\n  mssql_backup_key: [thumbprints]\n  postgres: [host, port]\n"))
+	cfg, err = Parse([]byte(good + "mint: {burst: 4, per_second: 1, cache_ttl: 0s}\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if cfg.Mint.BurstOr() != 4 || cfg.Mint.PerSecondOr() != 1 || cfg.Mint.CacheTTLOr() != 0 {
 		t.Fatalf("set: %+v", cfg.Mint)
 	}
-	if p := cfg.PublicParamsOf("mssql_backup_key"); len(p) != 1 || p[0] != "thumbprints" {
-		t.Fatalf("overridden: %v", p)
-	}
-	if p := cfg.PublicParamsOf("postgres"); len(p) != 2 {
-		t.Fatalf("added: %v", p)
-	}
 	for name, doc := range map[string]string{
-		"a negative burst":      "mint: {burst: -1}\n",
-		"a huge rate":           "mint: {per_second: 100000}\n",
-		"a negative cache_ttl":  "mint: {cache_ttl: -1s}\n",
-		"a long cache_ttl":      "mint: {cache_ttl: 2h}\n",
-		"a login's public":      "public_params: {tresor_service_login: [user]}\n",
-		"a sealed key's public": "public_params: {tresor_unwrap_key: [versions]}\n",
-		"an empty param":        "public_params: {postgres: ['']}\n",
-		"a param twice":         "public_params: {postgres: [host, host]}\n",
+		"a negative burst":     "mint: {burst: -1}\n",
+		"a huge rate":          "mint: {per_second: 100000}\n",
+		"a negative cache_ttl": "mint: {cache_ttl: -1s}\n",
+		"a long cache_ttl":     "mint: {cache_ttl: 2h}\n",
+		"public params":        "public_params: {mssql_backup_key: [thumbprints]}\n",
 	} {
 		if _, err := Parse([]byte(good + doc)); err == nil {
 			t.Errorf("%s: accepted", name)

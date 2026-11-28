@@ -90,12 +90,8 @@ var auditKinds = map[string]string{
 	"PATCH /admin/v1/secrets/{name}/params": audit.KindWrite,
 	"GET /admin/v1/grants":                  audit.KindInspect,
 	"POST /admin/v1/refs-check":             audit.KindInspect,
-	// spec 039: the mint, and the sealed keys
-	"POST /v1/secrets/{name}/mint":                           audit.KindMint,
-	"GET /admin/v1/unwrap-keys":                              audit.KindInspect,
-	"POST /admin/v1/unwrap-keys":                             audit.KindWrite,
-	"DELETE /admin/v1/unwrap-keys/{name}":                    audit.KindDelete,
-	"DELETE /admin/v1/unwrap-keys/{name}/versions/{version}": audit.KindDelete,
+	// spec 039: the mint
+	"POST /v1/secrets/{name}/mint": audit.KindMint,
 }
 
 // outcome reads an answer's status as the audit says it.

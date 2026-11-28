@@ -1,10 +1,13 @@
-// Package unwrap is spec 039's sealed key: a SQL Server certificate's RSA key, held by the service as a record of
-// type tresor_unwrap_key that is never served, which unwraps a backup's content key for a mint (tresor specs/048).
-// The key never leaves the service: what a mint answers is the PLAINTEXTKEYBLOB of one backup. Nothing here logs
-// or puts in an error a key, a password, an input or what it unwraps.
+// Package unwrap is spec 039's unwrap (tresor specs/048, 050): a SQL Server certificate's RSA key unwraps a
+// backup's content key for a mint, and what a mint answers is the PLAINTEXTKEYBLOB of one backup - never the key.
+// The service knows no secret type: the key is where the operation's reference says - a record of the service's
+// own type tresor_unwrap_key (never served, as a service login: mint+unwrap://key/<name>) or a value in a
+// reference source (mint+unwrap://ref+<scheme>://...), both decrypted here; or a key in a KMS, decrypted there
+// (mint+unwrap://azkv/<vault>/<key>). Nothing here logs or puts in an error a key, an input or what it unwraps.
 package unwrap
 
 import (
+	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha1"
 	"crypto/sha256"
@@ -18,17 +21,23 @@ import (
 	"github.com/hugr-lab/tresor-server/internal/material"
 )
 
-// Type is the sealed key's record type: never served, written only by tresor-server's own import.
+// Type is the key record's type (the owner, 2026-11-28: as a service login): written by an administrator with the
+// ordinary PUT, its `keys` redacted, never served (not listed, 404 on a read, granted to no one).
 const Type = "tresor_unwrap_key"
 
-// RefPrefix begins a param served by a mint (an operation): mint+unwrap://key/<name> (a sealed key), or
-// mint+unwrap://<source>/<key> (a key in a configured source: azkv, spec 039 phase 2).
+// ParamKeys is a key record's one param: its private keys, a VARCHAR or a VARCHAR[] - each a PEM, base64 DER, or a
+// ref+ reference to one.
+const ParamKeys = "keys"
+
+// RefPrefix begins a param served by a mint (an operation): mint+unwrap://key/<name> (a key record),
+// mint+unwrap://ref+<scheme>://... (a key in a reference source), or mint+unwrap://<source>/<key> (a key in a KMS:
+// azkv, spec 039 phase 2).
 const RefPrefix = "mint+unwrap://"
 
 // MaxInput is the most an unwrap takes: a wrapped key of an RSA-4096 certificate.
 const MaxInput = 512
 
-// IsType says whether a record's type is the sealed key's.
+// IsType says whether a record's type is the key record's.
 func IsType(typ string) bool { return strings.EqualFold(typ, Type) }
 
 // textOf is a param's text: a string, or a typed VARCHAR's value.
@@ -47,56 +56,74 @@ func textOf(raw json.RawMessage) (string, bool) {
 	return "", false
 }
 
-// IsOperation says whether a param's value is a mint+unwrap:// reference: served by a mint, never in material.
-func IsOperation(raw json.RawMessage) bool {
+// Param is the protocol's one operation's param (tresor specs/048): computed when its value is the reference to the
+// operation of its own name, mint+unwrap://... (tresor specs/050).
+const Param = "unwrap"
+
+// IsOperation says whether a param is an operation: the param unwrap, its value a mint+unwrap:// reference -
+// served as stored (the reference, never a key), computed by a mint.
+func IsOperation(name string, raw json.RawMessage) bool {
 	text, ok := textOf(raw)
-	return ok && strings.HasPrefix(text, RefPrefix)
+	return ok && name == Param && strings.HasPrefix(text, RefPrefix)
 }
 
 // Operations are the params of a secret served by a mint, each with its reference.
 func Operations(params map[string]json.RawMessage) map[string]string {
 	out := map[string]string{}
 	for k, raw := range params {
-		if IsOperation(raw) {
+		if IsOperation(k, raw) {
 			out[k], _ = textOf(raw)
 		}
 	}
 	return out
 }
 
-// Ref is a mint+unwrap:// reference: a sealed key's (Sealed, its name), or a key in a source (its Scheme, and
-// Where - what follows it, the source's to parse).
+// Ref is a mint+unwrap:// reference: a key record's (Record, its name), a reference source's value (Material, the
+// ref+ text), or a key in a KMS (its Scheme, and Where - what follows it, the source's to parse).
 type Ref struct {
-	Sealed        string
+	Record        string
+	Material      string
 	Scheme, Where string
 }
 
-// ParseRef reads mint+unwrap://key/<name> (a sealed key), or mint+unwrap://<source>/<where> (a key in a source:
+// Held says whether the service decrypts with the key itself (a key record, a reference source's value): OAEP,
+// then PKCS#1 v1.5 (tresor specs/050). A KMS's key decrypts in the KMS, OAEP only.
+func (r Ref) Held() bool { return r.Record != "" || r.Material != "" }
+
+// String is the reference as logged: where, never a value.
+func (r Ref) String() string {
+	switch {
+	case r.Record != "":
+		return RefPrefix + "key/" + r.Record
+	case r.Material != "":
+		return RefPrefix + r.Material
+	}
+	return RefPrefix + r.Scheme + "/" + r.Where
+}
+
+// ParseRef reads mint+unwrap://key/<name> (a key record), mint+unwrap://ref+<scheme>://... (a reference source's
+// value: whether a source admits it is the resolver's to say), or mint+unwrap://<source>/<where> (a key in a KMS:
 // whether one is configured, and admits it, is the source's to say).
 func ParseRef(ref string) (Ref, error) {
 	rest, ok := strings.CutPrefix(ref, RefPrefix)
 	if !ok {
 		return Ref{}, errors.New("is no mint+unwrap:// reference")
 	}
+	if strings.HasPrefix(rest, material.Prefix) {
+		return Ref{Material: rest}, nil
+	}
 	if name, ok := strings.CutPrefix(rest, "key/"); ok {
 		if name == "" {
 			return Ref{}, errors.New("is no mint+unwrap://key/<name> reference")
 		}
-		return Ref{Sealed: name}, nil
+		return Ref{Record: name}, nil
 	}
 	scheme, where, ok := strings.Cut(rest, "/")
 	if !ok || where == "" || !material.SchemeName(scheme) {
-		return Ref{}, errors.New("is no mint+unwrap://key/<name> nor mint+unwrap://<source>/<key> reference")
+		return Ref{}, errors.New("is no mint+unwrap://key/<name>, mint+unwrap://ref+<scheme>://... nor " +
+			"mint+unwrap://<source>/<key> reference")
 	}
 	return Ref{Scheme: scheme, Where: where}, nil
-}
-
-// Key is a certificate and its key, as an import opened them.
-type Key struct {
-	Certificate []byte // DER
-	Thumbprint  string // upper-case hex SHA-1 of the DER
-	Bits        int
-	Private     *rsa.PrivateKey
 }
 
 // Thumbprint is a certificate's: the upper-case hex SHA-1 of its DER, as SQL Server shows it.
@@ -116,21 +143,80 @@ var keyLengths = map[uint32]uint32{
 	0x6603: 24, // CALG_3DES
 }
 
-// blobSize is a PLAINTEXTKEYBLOB's, as SQL Server writes it whatever the key's length.
+// blobSize is a PLAINTEXTKEYBLOB's, as SQL Server writes it whatever the key's length - and the v1.5 decoy's.
 const blobSize = 44
 
-// Unwrap is SQL Server's: the wrapped key as the backup stores it (CryptoAPI, little-endian) reversed, decrypted
-// with RSA-OAEP (SHA-256, MGF1-SHA-256 - never PKCS#1 v1.5), and checked as a PLAINTEXTKEYBLOB. Any failure is
+// Padding is what a mint's context.padding allows (tresor specs/050): both in turn (none said), or one.
+type Padding int
+
+const (
+	// PaddingAny: RSA-OAEP (SHA-256) first, then PKCS#1 v1.5 - both run when OAEP fails.
+	PaddingAny Padding = iota
+	// PaddingOAEP: RSA-OAEP with SHA-256 (hash and MGF1), no label - SQL Server 2025's.
+	PaddingOAEP
+	// PaddingPKCS1v15: PKCS#1 v1.5, with implicit rejection - SQL Server 2017-2022's.
+	PaddingPKCS1v15
+)
+
+// String is the padding as context.padding and the audit name it: oaep-sha256, pkcs1v15 ("" for PaddingAny).
+func (p Padding) String() string {
+	switch p {
+	case PaddingOAEP:
+		return "oaep-sha256"
+	case PaddingPKCS1v15:
+		return "pkcs1v15"
+	}
+	return ""
+}
+
+// ParsePadding reads context.padding: oaep-sha256 or pkcs1v15; ok false for any other.
+func ParsePadding(s string) (Padding, bool) {
+	switch s {
+	case "oaep-sha256":
+		return PaddingOAEP, true
+	case "pkcs1v15":
+		return PaddingPKCS1v15, true
+	}
+	return PaddingAny, false
+}
+
+// Unwrap is SQL Server's with a key the service holds: the wrapped key as the backup stores it (CryptoAPI,
+// little-endian) reversed, decrypted, and checked as a PLAINTEXTKEYBLOB. The decryption is RSA-OAEP (SHA-256,
+// MGF1-SHA-256) and, when that does not give a PLAINTEXTKEYBLOB, always PKCS#1 v1.5 too (tresor specs/050): a
+// failure takes both steps, whichever failed. v1.5 rejects implicitly - rsa.DecryptPKCS1v15SessionKey into 44
+// random bytes, which a bad padding leaves as they are, so a padding failure is a blob that does not check, the
+// same as any other. padding restricts it to one step. It answers the padding that served; any failure is
 // ErrInput, wrapped with the step for the service's log only.
-func Unwrap(priv *rsa.PrivateKey, wrapped []byte) ([]byte, error) {
-	return UnwrapWith(priv.Size(), wrapped, func(ct []byte) ([]byte, error) {
-		// rsa.DecryptOAEP's MGF1 uses the same hash (SHA-256), as SQL Server's
-		blob, err := rsa.DecryptOAEP(sha256.New(), nil, priv, ct, nil)
-		if err != nil {
-			return nil, ErrInput
+func Unwrap(priv *rsa.PrivateKey, wrapped []byte, padding Padding) ([]byte, Padding, error) {
+	used := PaddingPKCS1v15
+	blob, err := UnwrapWith(priv.Size(), wrapped, func(ct []byte) ([]byte, error) {
+		if padding != PaddingPKCS1v15 {
+			// rsa.DecryptOAEP's MGF1 uses the same hash (SHA-256), as SQL Server's
+			if blob, err := rsa.DecryptOAEP(sha256.New(), nil, priv, ct, nil); err == nil {
+				if plaintextKeyBlob(blob) {
+					used = PaddingOAEP
+					return blob, nil
+				}
+				clear(blob)
+			}
+			if padding == PaddingOAEP {
+				return nil, ErrInput
+			}
 		}
-		return blob, nil
+		decoy := make([]byte, blobSize) // fresh for every call: a decoy reused would tell a failure
+		if _, err := rand.Read(decoy); err != nil {
+			return nil, fmt.Errorf("the decoy: %w", err) // crypto/rand does not fail: not the input's
+		}
+		if err := rsa.DecryptPKCS1v15SessionKey(nil, priv, ct, decoy); err != nil {
+			clear(decoy)
+			return nil, ErrInput // the ciphertext's size, or over the modulus
+		}
+		return decoy, nil // the blob, or the random bytes: checked alike
 	})
+	if err != nil {
+		return nil, PaddingAny, err
+	}
+	return blob, used, nil
 }
 
 // UnwrapWith is Unwrap with the decryption elsewhere (a key in a KMS, spec 039): size is the key's modulus in

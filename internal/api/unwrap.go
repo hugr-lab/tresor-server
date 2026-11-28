@@ -1,15 +1,18 @@
 package api
 
-// Operations (spec 039; tresor specs/048): a param whose value is `mint+unwrap://key/<name>` or
-// `mint+unwrap://azkv/<vault>/<key>` is served only by POST /v1/secrets/{name}/mint - never in the material, which
-// names it in `operations`. The key it unwraps with is a sealed record of type tresor_unwrap_key (internal/unwrap),
-// never served, made only by an administrator (the host's command, or the console's import) - or a key in Azure
-// Key Vault, within the azkv source's allowlist, that never leaves it. A mint needs `use`, is rate-limited per
-// caller and secret, and every failure of the computation is the one 422 invalid_input; nothing it reads or
-// answers is logged.
+// Operations (spec 039; tresor specs/048, 050): the param `unwrap` whose value is a `mint+unwrap://` reference is
+// served as stored (the reference) and computed by POST /v1/secrets/{name}/mint. The key it unwraps with
+// is one the service reads - a key record of type tresor_unwrap_key (`mint+unwrap://key/<name>`: written by an
+// administrator with the ordinary PUT, never served, as a service login) or a reference source's value
+// (`mint+unwrap://ref+<scheme>://...`, within its allowlist) - or a key in Azure Key Vault
+// (`mint+unwrap://azkv/<vault>/<key>`) that never leaves it. The service knows no secret type: an operation is
+// defined by its reference and the secret's certificates. A mint needs `use`, is rate-limited per caller and
+// secret, and every failure of the computation is the one 422 invalid_input; nothing it reads or answers is
+// logged.
 
 import (
 	"context"
+	"crypto/rsa"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -30,59 +33,52 @@ import (
 
 	"go.opentelemetry.io/otel/attribute"
 
-	"github.com/hugr-lab/tresor-server/internal/keys"
+	"github.com/hugr-lab/tresor-server/internal/auth"
 	"github.com/hugr-lab/tresor-server/internal/material"
 	"github.com/hugr-lab/tresor-server/internal/state"
 	"github.com/hugr-lab/tresor-server/internal/telemetry"
 	"github.com/hugr-lab/tresor-server/internal/unwrap"
 )
 
-// isUnwrapKey: a sealed key (spec 039), never served and never written over the protocol.
+// isUnwrapKey: a key record (spec 039), never served - as a service login.
 func isUnwrapKey(sec *state.Secret) bool { return unwrap.IsType(sec.Type) }
 
-// neverServed: a record no lookup is given - a service login (spec 023), a sealed key (spec 039).
+// neverServed: a record no lookup is given - a service login (spec 023), a key record (spec 039): not listed, 404
+// on a read or a mint, never in material.
 func neverServed(sec *state.Secret) bool { return isLogin(sec) || isUnwrapKey(sec) }
 
-// errUnwrapKeyWrite is the refusal of a sealed key's write anywhere but its import.
-const errUnwrapKeyWrite = "a tresor_unwrap_key is made by `tresor-server unwrap-key import` or the console's import, never written as a secret"
+// errUnwrapKeyGrant: a key record is granted to no one - it is read by the service only, for a mint.
+const errUnwrapKeyGrant = "a tresor_unwrap_key is granted to no one: the service reads it for the secrets that " +
+	"reference it (mint+unwrap://key/<name>), whose use is granted"
 
-// computedMarker is what a client shows for an operation's param (tresor specs/048): never stored.
-const computedMarker = "computed"
+// errKeyUnavailable: a write's operation names a key record the store could not read now - the write fails
+// closed, 503.
+var errKeyUnavailable = errors.New("the key could not be read")
 
-// operationNames are a secret's operations, sorted.
-func operationNames(params map[string]json.RawMessage) []string {
-	ops := unwrap.Operations(params)
-	out := make([]string, 0, len(ops))
-	for k := range ops {
-		out = append(out, k)
-	}
-	sort.Strings(out)
-	return out
+// keyReader reads the keys the service holds (a key record, a reference source's value), its parses kept a
+// minute in this server's memory.
+func (s *Server) keyReader() *unwrap.Reader {
+	return &unwrap.Reader{Store: s.store, Material: s.material, Cache: &s.keyParses, Now: s.now}
 }
 
-// errKeyUnavailable: a write's operation names a key whose source did not answer - the write fails closed, 503.
-var errKeyUnavailable = errors.New("the key's source did not answer")
-
-// checkOperations checks a write's operations (spec 039): each a sealed key's reference, the key held, the
-// secret's certificates its versions' - or a key in a source that unwraps (azkv), within its allowlist, every
-// certificate an enabled version's public key (the source read now: errKeyUnavailable when it does not answer).
-// Another KMS's reference is refused by this version, as is the client's marker stored back (`computed`). It
-// answers redact without the operations: they are never material. memo (nil: none) holds the KMS checks made
-// before a store's compare-and-set (kmsPrecheck): within it, the source is not called again.
-func (s *Server) checkOperations(ctx context.Context, typ string, params map[string]json.RawMessage, redact []string,
-	memo kmsChecks) ([]string, error) {
-	for k, raw := range params {
-		if text, ok := stringOf(raw); ok && text == computedMarker && k == "unwrap" { // the protocol's operation, any type
-			return nil, fmt.Errorf("parameter %q is %q: the marker a client shows for an operation, never stored - "+
-				"write its mint+unwrap:// reference", k, computedMarker)
-		}
-	}
+// checkOperations checks a write's operations (spec 039) by the writer c - each a reference, which the service
+// resolves: one this version serves, within the configuration - a key record that is one and that the writer
+// holds `update` on (tresor specs/050), a reference source's value within its allowlist, a key in a source that
+// unwraps (azkv) within its allowlist. No value is checked by its content, and no key is read: a secret's
+// certificates are the allow-list a mint chooses its key by, and one that matches no key is that mint's 422
+// (tresor's protocol: a service stores what it is given). An operation in a service login or a key record is
+// refused. The operation is served as stored (its reference): redact is answered as written.
+func (s *Server) checkOperations(ctx context.Context, c *auth.Caller, typ string, params map[string]json.RawMessage,
+	redact []string) ([]string, error) {
 	ops := unwrap.Operations(params)
 	if len(ops) == 0 {
 		return redact, nil
 	}
-	if isLogin(&state.Secret{Type: typ}) {
+	switch {
+	case isLogin(&state.Secret{Type: typ}):
 		return nil, errors.New("a service login holds no operation (mint+unwrap://)")
+	case unwrap.IsType(typ):
+		return nil, errors.New("a tresor_unwrap_key holds keys, no operation (mint+unwrap://)")
 	}
 	names := make([]string, 0, len(ops))
 	for k := range ops {
@@ -94,113 +90,47 @@ func (s *Server) checkOperations(ctx context.Context, typ string, params map[str
 		if err != nil {
 			return nil, fmt.Errorf("parameter %q %v", k, err)
 		}
-		if ref.Sealed == "" {
-			key := memo.key(k, ops[k], params)
-			err, done := memo[key]
-			if !done {
-				err = s.checkKMSOperation(ctx, k, ref, params)
-			}
-			if err != nil {
-				return nil, err
-			}
-			continue
-		}
-		name := ref.Sealed
-		_, versions, err := unwrap.Read(ctx, s.store, name)
-		if errors.Is(err, state.ErrNotFound) {
-			return nil, fmt.Errorf("parameter %q: no sealed key %q (tresor-server unwrap-key import)", k, name)
-		}
-		if err != nil {
-			s.log.Error("a sealed key could not be read", "key", name, "error", err.Error())
-			return nil, fmt.Errorf("parameter %q: the sealed key %q could not be read", k, name)
-		}
-		if err := unwrap.CheckSecret(params, versions, name); err != nil {
-			return nil, fmt.Errorf("parameter %q: %v", k, err)
+		if err := s.checkReference(ctx, c, k, ref); err != nil {
+			return nil, err
 		}
 	}
-	return slices.DeleteFunc(slices.Clone(redact), func(k string) bool { _, op := ops[k]; return op }), nil
+	return redact, nil
 }
 
-// kmsChecks are KMS operations' checks made before a compare-and-set, by what they read: the param, its reference
-// and the secret's certificates and thumbprints - the same params at a retry find their answer here, and the
-// source is not called while the store holds its write.
-type kmsChecks map[string]error
-
-func (kmsChecks) key(param, ref string, params map[string]json.RawMessage) string {
-	parts := []string{param, ref}
-	for _, k := range []string{unwrap.SecretCertificate, unwrap.SecretCertificates, unwrap.SecretThumbprint, unwrap.SecretThumbprints} {
-		parts = append(parts, string(params[k]))
-	}
-	return strings.Join(parts, "\x00")
-}
-
-// kmsPrecheck makes params' KMS checks now, outside the store's write, into a memo for checkOperations.
-func (s *Server) kmsPrecheck(ctx context.Context, params map[string]json.RawMessage) kmsChecks {
-	memo := kmsChecks{}
-	for k, text := range unwrap.Operations(params) {
-		if ref, err := unwrap.ParseRef(text); err == nil && ref.Sealed == "" {
-			memo[memo.key(k, text, params)] = s.checkKMSOperation(ctx, k, ref, params)
-		}
-	}
-	return memo
-}
-
-// checkKMSOperation checks one operation on a key in a source: admitted, and every certificate of the secret a
-// version's - its source read now, a write failing closed when it does not answer.
-func (s *Server) checkKMSOperation(ctx context.Context, param string, ref unwrap.Ref, params map[string]json.RawMessage) error {
-	src, kref, err := unwrap.KMSKey(s.material, ref)
-	if err != nil {
-		return fmt.Errorf("parameter %q %v", param, err)
-	}
-	err = unwrap.CheckKMSSecret(ctx, src, kref, params)
+// checkReference checks one operation's reference at a write: what it names is one the configuration admits, and
+// a key record the writer may update.
+func (s *Server) checkReference(ctx context.Context, c *auth.Caller, param string, ref unwrap.Ref) error {
 	switch {
-	case err == nil:
-		return nil
-	case errors.Is(err, material.ErrKeyUnavailable):
-		s.log.Warn("a key's versions could not be read at a write", "key", kref.String(), "error", err.Error())
-		return fmt.Errorf("%w: parameter %q: %s could not be read now - try again", errKeyUnavailable, param, kref)
-	case errors.Is(err, material.ErrKeyRefused):
-		s.log.Warn("a key's source refuses the service at a write", "key", kref.String(), "error", err.Error())
-		return fmt.Errorf("parameter %q: %s: the source refuses the service (%v) - its identity reads and unwraps "+
-			"with the key (Key Vault Crypto User)", param, kref, err)
-	case errors.Is(err, material.ErrKeyGone):
-		return fmt.Errorf("parameter %q: %s is not in the source (%v)", param, kref, err)
+	case ref.Record != "":
+		rec, err := s.keyReader().Record(ctx, ref.Record)
+		if errors.Is(err, unwrap.ErrKeyUnavailable) {
+			s.log.Warn("a key record could not be read at a write", "key", ref.String(), "error", err.Error())
+			return fmt.Errorf("%w: parameter %q: %s could not be read now - try again", errKeyUnavailable, param, ref)
+		}
+		if err != nil {
+			return fmt.Errorf("parameter %q: %v", param, err)
+		}
+		// tresor specs/050: who may create a secret may not compute with a key it cannot manage
+		if !slices.Contains(s.policy.Verbs(c, rec), "update") {
+			return fmt.Errorf("parameter %q: the writer holds no update on the %s %q", param, unwrap.Type, ref.Record)
+		}
+	case ref.Material != "":
+		if !s.material.Admits(ref.Material) {
+			return fmt.Errorf("parameter %q names a key by a reference the configuration does not admit (material:)", param)
+		}
+	default:
+		if _, _, err := unwrap.KMSKey(s.material, ref); err != nil {
+			return fmt.Errorf("parameter %q %v", param, err)
+		}
 	}
-	return fmt.Errorf("parameter %q: %v", param, err)
+	return nil
 }
 
-// withPublic adds a descriptor's public params (tresor specs/048), for a caller who holds `use` only: the type's,
-// as stored - never one it redacts, generates, serves by an operation or reads from a reference. params nil: they
-// are read (a list holds none).
-func (s *Server) withPublic(ctx context.Context, body map[string]any, sec *state.Secret, verbs []string,
-	params map[string]json.RawMessage) {
-	names := s.cfg.PublicParamsOf(sec.Type)
-	if len(names) == 0 || !slices.Contains(verbs, "use") || neverServed(sec) {
-		return
-	}
-	redact := sec.RedactKeys
-	if params == nil { // a list opens the material of the secrets with public params, and only theirs
-		full, err := s.store.Get(ctx, sec.Name)
-		if err != nil {
-			s.log.Warn("a secret's public params could not be read", "secret", sec.Name, "error", err.Error())
-			return
-		}
-		params, redact = full.Params, full.RedactKeys // the same read's: a write between the two never mixes
-	}
-	refs := s.material.Refs(params)
-	gens, _ := generatorsOf(sec.Type, sec.Provider, params, refs)
-	public := map[string]json.RawMessage{}
-	for _, k := range names {
-		raw, ok := params[k]
-		redacted := slices.ContainsFunc(redact, func(rk string) bool { return strings.EqualFold(rk, k) })
-		if !ok || redacted || refs[k] || gens[k] != nil || unwrap.IsOperation(raw) {
-			continue
-		}
-		public[k] = raw
-	}
-	if len(public) > 0 {
-		body["public"] = public
-	}
+// checkKeyRecord checks a key record's params at a write (spec 039): the service's own type, its values checked -
+// `keys` only, each a key that parses (RSA of 1024-4096 bits), or a reference within its allowlist (read, and so
+// checked, at the first mint: tresor specs/050).
+func (s *Server) checkKeyRecord(params map[string]json.RawMessage) error {
+	return s.keyReader().CheckRecord(params)
 }
 
 // --- the mint ------------------------------------------------------------------------------------------------
@@ -274,16 +204,9 @@ func (s *Server) mintSecret(w http.ResponseWriter, r *http.Request) {
 		sum = sha256.Sum256(input)
 	}
 	o.event.Input = "sha256:" + hex.EncodeToString(sum[:])
-	thumbprint, hasThumbprint := "", false
-	if rawTP, ok := body.Context["thumbprint"]; ok {
-		hasThumbprint = true
-		if json.Unmarshal(rawTP, &thumbprint) != nil || !thumbprintText.MatchString(thumbprint) {
-			o.event.Context = map[string]string{"thumbprint": "(not a thumbprint)"}
-			refuseInput("the context's thumbprint is not one")
-			return
-		}
-		thumbprint = strings.ToUpper(thumbprint)
-		o.event.Context = map[string]string{"thumbprint": thumbprint}
+	var m mintRequest
+	if !m.readContext(body.Context, o, refuseInput) {
+		return
 	}
 	// the caller's bucket: under a delegation grant the server's (its users share it - K users are not K bursts)
 	caller := c.Owner()
@@ -308,68 +231,132 @@ func (s *Server) mintSecret(w http.ResponseWriter, r *http.Request) {
 		problem(w, http.StatusInternalServerError, "service_error", "the operation cannot be served by this version")
 		return
 	}
-	if parsed.Sealed == "" {
-		s.mintKMS(w, r, o, full, parsed, input, thumbprint, hasThumbprint, refuseInput)
-		return
-	}
-	name := parsed.Sealed
-	_, versions, err := unwrap.Read(r.Context(), s.store, name)
-	switch {
-	case errors.Is(err, state.ErrNotFound) || errors.Is(err, keys.ErrSealed) || errors.Is(err, unwrap.ErrRecord):
-		s.log.Error("a sealed key could not be read", "secret", full.Name, "key", name, "error", err.Error())
-		problem(w, http.StatusInternalServerError, "service_error", "the operation's key does not open")
-		return
-	case err != nil:
-		s.unavailable(w, "read", full.Name, err)
-		return
-	}
+	// the certificates: the context's thumbprint's (any case), or every one of the secret's in turn (tresor
+	// specs/050) - those of the input's size; told before any key is read (the causes the caller knows are told fast)
 	certs, err := unwrap.CertificatesOf(full.Params)
-	candidates := unwrap.Matching(versions, certs)
-	if err != nil || len(candidates) == 0 {
-		s.log.Error("no version of the sealed key serves the secret's certificates", "secret", full.Name, "key", name)
-		problem(w, http.StatusInternalServerError, "service_error", "no version of the operation's key serves the secret's certificates")
+	if err != nil || len(certs) == 0 { // the secret's values: a service stores what it is given
+		refuseInput("the secret names no certificate that reads")
 		return
 	}
-	// the version: the context's thumbprint's (any case), or the secret's one certificate's - never tried in turn,
-	// so a bad input costs one decryption
-	switch {
-	case hasThumbprint:
-		candidates = slices.DeleteFunc(candidates, func(v unwrap.Version) bool { return v.Thumbprint != thumbprint })
-		if len(candidates) == 0 && slices.ContainsFunc(certs, func(c []byte) bool { return unwrap.Thumbprint(c) == thumbprint }) {
-			// the secret's own certificate, whose version is gone (deleted by force): an operator's
-			s.log.Error("no version of the sealed key holds a certificate of the secret", "secret", full.Name, "key", name,
-				"thumbprint", thumbprint)
-			problem(w, http.StatusInternalServerError, "service_error", "no version of the operation's key serves the secret's certificate")
-			return
-		}
-		if len(candidates) == 0 {
+	if m.hasThumbprint {
+		i := slices.IndexFunc(certs, func(c []byte) bool { return unwrap.Thumbprint(c) == m.thumbprint })
+		if i < 0 {
 			refuseInput("the context's thumbprint is none of the secret's certificates")
 			return
 		}
-	case len(certs) > 1:
-		refuseInput("no thumbprint in the context, and the secret has several certificates")
+		certs = certs[i : i+1]
+	}
+	// the certificate says the key's size: no key read for a wrong one
+	certs = slices.DeleteFunc(slices.Clone(certs), func(c []byte) bool { return unwrap.CertificateSize(c) != len(input) })
+	if len(certs) == 0 {
+		refuseInput("not the key's size")
 		return
 	}
-	used := candidates[0]
-	// and the key version's own bucket: every caller's mints with it, together
-	if !s.rateLimited(w, r, o, "key\x00"+name+"\x00"+strconv.Itoa(used.Version)) {
+	if parsed.Held() {
+		s.mintHeld(w, r, o, full, parsed, input, certs, m.padding, refuseInput)
 		return
 	}
-	priv, err := used.Open()
-	if err != nil {
-		s.log.Error("a sealed key's version does not open", "key", name, "version", used.Version, "error", err.Error())
+	if m.padding == unwrap.PaddingPKCS1v15 { // a KMS decrypts OAEP only (tresor specs/050): no call for v1.5
+		refuseInput("PKCS#1 v1.5 asked of a key in a KMS")
+		return
+	}
+	s.mintKMS(w, r, o, full, parsed, input, certs, refuseInput)
+}
+
+// mintRequest is what a mint's context says: the certificate's thumbprint, the padding.
+type mintRequest struct {
+	thumbprint    string
+	hasThumbprint bool
+	padding       unwrap.Padding
+}
+
+// readContext reads a mint's context into m, audited as sent (a value that is not one: so named); false when it
+// refused it. Unknown keys are ignored.
+func (m *mintRequest) readContext(ctx map[string]json.RawMessage, o *observation, refuseInput func(string)) bool {
+	audited := map[string]string{}
+	defer func() {
+		if len(audited) > 0 {
+			o.event.Context = audited
+		}
+	}()
+	if raw, ok := ctx["thumbprint"]; ok {
+		m.hasThumbprint = true
+		if json.Unmarshal(raw, &m.thumbprint) != nil || !thumbprintText.MatchString(m.thumbprint) {
+			audited["thumbprint"] = "(not a thumbprint)"
+			refuseInput("the context's thumbprint is not one")
+			return false
+		}
+		m.thumbprint = strings.ToUpper(m.thumbprint)
+		audited["thumbprint"] = m.thumbprint
+	}
+	if raw, ok := ctx["padding"]; ok { // tresor specs/050: one step only
+		var text string
+		padding, known := unwrap.PaddingAny, false
+		if json.Unmarshal(raw, &text) == nil {
+			padding, known = unwrap.ParsePadding(text)
+		}
+		if !known {
+			audited["padding"] = "(not a padding)"
+			refuseInput("the context's padding is not one")
+			return false
+		}
+		m.padding = padding
+		audited["padding"] = text
+	}
+	return true
+}
+
+// mintHeld is a mint with a key the service reads (a key record, a reference source's value; tresor specs/050):
+// each certificate's key bucket taken first, the key read now and each certificate's key chosen by its public key,
+// then OAEP and PKCS#1 v1.5 here (padding: one only) - with several certificates, each key in turn, every one both
+// paddings when none serves (one cost for every failure). A store or a source that does not answer is 503, a key
+// that does not serve 500 (an operator's).
+func (s *Server) mintHeld(w http.ResponseWriter, r *http.Request, o *observation, full *state.Secret, ref unwrap.Ref,
+	input []byte, certs [][]byte, padding unwrap.Padding, refuseInput func(string)) {
+	// the key's own bucket, per certificate: every caller's mints with it, together - before it is read, so a read
+	// is a mint the limit counts
+	for _, cert := range certs {
+		if !s.rateLimited(w, r, o, "key\x00"+ref.String()+"\x00"+unwrap.Thumbprint(cert)) {
+			return
+		}
+	}
+	keys, err := s.keyReader().Keys(r.Context(), ref)
+	switch {
+	case errors.Is(err, unwrap.ErrKeyUnavailable):
+		s.log.Warn("the operation's key could not be read", "secret", full.Name, "key", ref.String(), "reason", err.Error())
+		problem(w, http.StatusServiceUnavailable, "service_unavailable", "the operation's key could not be read now")
+		return
+	case err != nil:
+		s.log.Error("the operation's key does not serve", "secret", full.Name, "key", ref.String(), "reason", err.Error())
 		problem(w, http.StatusInternalServerError, "service_error", "the operation's key does not open")
 		return
 	}
-	value, err := unwrap.Unwrap(priv, input)
-	if err != nil {
-		refuseInput(err.Error()) // ErrInput and its step
-		return
+	// each certificate's key, by its public key: a certificate no key holds is no key to try (the one 422, when
+	// none is)
+	var tried []int
+	var privs []*rsa.PrivateKey
+	for i, cert := range certs {
+		if priv := unwrap.KeyFor(keys, cert); priv != nil {
+			tried, privs = append(tried, i), append(privs, priv)
+		}
 	}
-	s.minted(w, r, o, value, used.Thumbprint)
+	last := errors.New("no key of the reference holds the certificate")
+	for n, priv := range privs {
+		value, used, err := unwrap.Unwrap(priv, input, padding)
+		if err == nil {
+			o.event.Bits, o.event.Padding = priv.N.BitLen(), used.String()
+			s.minted(w, r, o, value, unwrap.Thumbprint(certs[tried[n]]))
+			return
+		}
+		last = err
+	}
+	if len(privs) == 1 {
+		o.event.Bits = privs[0].N.BitLen()
+	}
+	refuseInput(last.Error()) // ErrInput and its step
 }
 
-// minted answers a mint's value: the version's thumbprint audited, the value never kept.
+// minted answers a mint's value: the key's certificate's thumbprint audited, the value never kept.
 func (s *Server) minted(w http.ResponseWriter, r *http.Request, o *observation, value []byte, thumbprint string) {
 	defer clear(value)
 	o.event.Thumbprint = thumbprint
@@ -382,13 +369,13 @@ func (s *Server) minted(w http.ResponseWriter, r *http.Request, o *observation, 
 	writeJSON(w, http.StatusOK, out)
 }
 
-// mintKMS is a mint with a key in a source (spec 039, phase 2: Azure Key Vault): the certificate chosen by the
-// context's thumbprint - or the secret's one - before the source is called (the causes the caller knows are told
-// as fast as a sealed key's); its version the key's whose public key is the certificate's (read again on a miss: a
-// version imported since); one decryption in the source. The source refusing the service is 403 mint_refused, not
-// answering 503 (with its Retry-After), the key or the version gone 500.
+// mintKMS is a mint with a key in a source (spec 039, phase 2: Azure Key Vault), the certificates chosen: for each
+// in turn, its version the key's whose public key is the certificate's (read again on a miss: a version imported
+// since); one decryption in the source, RSA-OAEP-256 - the next certificate's when the source does not decrypt the
+// input. The source refusing the service is 403 mint_refused, not answering 503 (with its Retry-After), the key or
+// the version gone 500.
 func (s *Server) mintKMS(w http.ResponseWriter, r *http.Request, o *observation, full *state.Secret, ref unwrap.Ref,
-	input []byte, thumbprint string, hasThumbprint bool, refuseInput func(string)) {
+	input []byte, certs [][]byte, refuseInput func(string)) {
 	src, kref, err := unwrap.KMSKey(s.material, ref)
 	if err != nil {
 		// the source's configuration changed since the write (no source, a narrower allowlist): an operator's
@@ -396,63 +383,44 @@ func (s *Server) mintKMS(w http.ResponseWriter, r *http.Request, o *observation,
 		problem(w, http.StatusInternalServerError, "service_error", "the operation's key is not admitted by the service's configuration")
 		return
 	}
-	certs, err := unwrap.CertificatesOf(full.Params)
-	if err != nil || len(certs) == 0 {
-		s.log.Error("a secret that unwraps names no certificate", "secret", full.Name, "key", kref.String())
-		problem(w, http.StatusInternalServerError, "service_error", "no version of the operation's key serves the secret's certificates")
-		return
-	}
-	var cert []byte
-	switch {
-	case hasThumbprint:
-		i := slices.IndexFunc(certs, func(c []byte) bool { return unwrap.Thumbprint(c) == thumbprint })
-		if i < 0 {
-			refuseInput("the context's thumbprint is none of the secret's certificates")
+	// each key version's own bucket - every caller's mints with it, together - taken before its versions are
+	// looked up: a read of the vault for a miss is a mint the limit counts. The version is the certificate's.
+	for _, cert := range certs {
+		if !s.rateLimited(w, r, o, kmsBucket(kref, cert)) {
 			return
 		}
-		cert = certs[i]
-	case len(certs) > 1:
-		refuseInput("no thumbprint in the context, and the secret has several certificates")
-		return
-	default:
-		cert = certs[0]
 	}
-	if len(input) != unwrap.CertificateSize(cert) { // the certificate says the key's size: no call for a wrong one
-		refuseInput("not the key's size")
-		return
-	}
-	// the key version's own bucket - every caller's mints with it, together - taken before its versions are
-	// looked up: a read of the vault for a miss is a mint the limit counts. The version is the certificate's.
-	if !s.rateLimited(w, r, o, kmsBucket(kref, cert)) {
-		return
-	}
-	version, ok, err := unwrap.KMSVersionFor(r.Context(), src, kref, cert)
-	if err != nil {
-		s.kmsFailed(w, r, o, full.Name, kref, err)
-		return
-	}
-	if !ok {
-		s.log.Error("no version of the key holds a certificate of the secret", "secret", full.Name, "key", kref.String(),
-			"thumbprint", unwrap.Thumbprint(cert))
-		problem(w, http.StatusInternalServerError, "service_error", "no version of the operation's key serves the secret's certificate")
-		return
-	}
-	value, err := unwrap.UnwrapWith(version.Public.Size(), input, func(ct []byte) ([]byte, error) {
-		out, err := src.Decrypt(r.Context(), kref, version.ID, ct)
-		if errors.Is(err, material.ErrKeyInput) {
-			return nil, unwrap.ErrInput // the vault's 400: the input's, told from no other cause
+	last := unwrap.ErrInput
+	for _, cert := range certs {
+		version, ok, err := unwrap.KMSVersionFor(r.Context(), src, kref, cert)
+		if err != nil {
+			s.kmsFailed(w, r, o, full.Name, kref, err)
+			return
 		}
-		return out, err
-	})
-	switch {
-	case errors.Is(err, unwrap.ErrInput):
-		refuseInput(err.Error())
-		return
-	case err != nil:
-		s.kmsFailed(w, r, o, full.Name, kref, err)
+		if !ok { // a certificate no version holds is no version to try (the one 422, when none is)
+			last = fmt.Errorf("%w: no version of the key holds the certificate", unwrap.ErrInput)
+			continue
+		}
+		value, err := unwrap.UnwrapWith(version.Public.Size(), input, func(ct []byte) ([]byte, error) {
+			out, err := src.Decrypt(r.Context(), kref, version.ID, ct)
+			if errors.Is(err, material.ErrKeyInput) {
+				return nil, unwrap.ErrInput // the vault's 400: the input's, told from no other cause
+			}
+			return out, err
+		})
+		switch {
+		case errors.Is(err, unwrap.ErrInput):
+			last = err
+			continue
+		case err != nil:
+			s.kmsFailed(w, r, o, full.Name, kref, err)
+			return
+		}
+		o.event.Bits, o.event.Padding = version.Public.N.BitLen(), unwrap.PaddingOAEP.String()
+		s.minted(w, r, o, value, unwrap.Thumbprint(cert))
 		return
 	}
-	s.minted(w, r, o, value, unwrap.Thumbprint(cert))
+	refuseInput(last.Error())
 }
 
 // kmsBucket is a KMS key version's rate bucket: the key, normalised (its source, vault and name in lower case, as
