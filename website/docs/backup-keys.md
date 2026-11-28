@@ -33,8 +33,7 @@ tresor-server unwrap-key delete -config server.yaml -name backup-2026
 
 - `-certificate`: the certificate, DER (`.cer`, as `BACKUP CERTIFICATE … TO FILE` writes it) or PEM.
 - `-key`: its private key - a **PVK** (`BACKUP CERTIFICATE … WITH PRIVATE KEY (FILE = …, ENCRYPTION BY PASSWORD =
-  …)`), a **PFX** (one with a SHA-1 MAC; SQL Server 2025's PFX, with a SHA-256 MAC, is refused by name: give its
-  PVK) or a **PEM** (PKCS#1 or PKCS#8, unencrypted, or a legacy encrypted PKCS#1).
+  …)`), a **PFX** (`FORMAT = 'PFX'`, SQL Server 2025's with a SHA-256 MAC as well as older ones) or a **PEM** (PKCS#1 or PKCS#8, unencrypted, or a legacy encrypted PKCS#1).
 - `-password-file`: the key's password, from a file (its one trailing newline dropped) - never on the command line.
   None for an unencrypted key.
 - The command refuses a key that does not open ("the key does not open with that password"), one whose modulus is

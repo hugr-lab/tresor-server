@@ -35,7 +35,7 @@ versions that may serve it (below). Two kinds:
   ```
 
   The import opens the container - PVK (its header, the key blob RC4-encrypted with SHA1(salt || password)[:16]),
-  PFX (one with a SHA-1 MAC: golang.org/x/crypto/pkcs12; SQL Server 2025's SHA-256 MAC is refused by name), or PEM
+  PFX (SHA-1 or SHA-256 MAC, SQL Server 2025's too: software.sslmate.com/src/go-pkcs12), or PEM
   (PKCS#1/PKCS#8) - refuses what does not open, a key whose modulus is not the certificate's, RSA outside 2048-4096;
   computes the thumbprint (upper-case hex SHA-1 of the DER); stores the certificate, the thumbprint and the key
   normalised (PKCS#8 DER) sealed under the KEK, a write compare-and-set as every other; never the container or the

@@ -12,7 +12,7 @@ import (
 	"fmt"
 	"math/big"
 
-	"golang.org/x/crypto/pkcs12"
+	pkcs12 "software.sslmate.com/src/go-pkcs12"
 )
 
 // The import's refusals (spec 039): each names what, never a value.
@@ -226,28 +226,22 @@ func pkcs8RSA(der []byte) (*rsa.PrivateKey, error) {
 	return priv, nil
 }
 
-// parsePFX reads a PKCS#12 file's private key (a PFX of BACKUP CERTIFICATE … FORMAT = 'PFX').
+// parsePFX reads a PKCS#12 file's private key (a PFX of BACKUP CERTIFICATE … FORMAT = 'PFX': SQL Server 2025's has
+// a SHA-256 MAC and AES or RC2; older ones a SHA-1 MAC).
 func parsePFX(data, password []byte) (*rsa.PrivateKey, error) {
-	blocks, err := pkcs12.ToPEM(data, string(password))
+	key, _, _, err := pkcs12.DecodeChain(data, string(password))
 	if errors.Is(err, pkcs12.ErrIncorrectPassword) {
 		return nil, ErrPassword
-	}
-	if err != nil && len(data) > 0 && data[0] == 0x30 {
-		// a DER sequence: a PFX, of a kind golang.org/x/crypto/pkcs12 does not read (a SHA-256 MAC, SQL Server 2025's)
-		return nil, errors.New("the PFX is not read by this version (its MAC or cipher): give the key as a PVK " +
-			"(BACKUP CERTIFICATE … WITH PRIVATE KEY (FILE = …)) or a PEM")
 	}
 	if err != nil {
 		return nil, errors.New("the key is none of PVK, PFX or PEM")
 	}
-	for _, b := range blocks {
-		if b.Type != "PRIVATE KEY" {
-			continue
-		}
-		if priv, err := x509.ParsePKCS1PrivateKey(b.Bytes); err == nil {
-			return priv, nil
-		}
-		return pkcs8RSA(b.Bytes)
+	if key == nil {
+		return nil, errors.New("the PFX holds no private key")
 	}
-	return nil, errors.New("the PFX holds no private key")
+	priv, ok := key.(*rsa.PrivateKey)
+	if !ok {
+		return nil, ErrNotRSA
+	}
+	return priv, nil
 }

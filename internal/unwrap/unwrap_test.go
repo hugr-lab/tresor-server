@@ -159,7 +159,7 @@ func TestImportRefusals(t *testing.T) {
 }
 
 // a PFX with a SHA-1 MAC (openssl -legacy, made from the synthetic rsa2048) opens with its password; the sample's
-// (BACKUP CERTIFICATE … FORMAT = 'PFX', a SHA-256 MAC) is refused by name
+// (BACKUP CERTIFICATE … FORMAT = 'PFX', a SHA-256 MAC) opens too
 func TestPFX(t *testing.T) {
 	syn := vector{dir: filepath.Join(mintData, "synthetic")}
 	synPassword := bytes.TrimSuffix(syn.file(t, "pvk_password"), []byte("\n"))
@@ -173,11 +173,7 @@ func TestPFX(t *testing.T) {
 	password := bytes.TrimSuffix(s.file(t, "pvk_password"), []byte("\n"))
 	k, err := Import(s.file(t, "sample_enc_cert.cer"), s.file(t, "sample_enc_cert_rc2.pfx"), password)
 	if err != nil {
-		// SQL Server 2025's PFX has a SHA-256 MAC, which golang.org/x/crypto/pkcs12 does not read: a named refusal
-		if !strings.Contains(err.Error(), "the PFX is not read by this version") {
-			t.Fatalf("the PFX's refusal: %v", err)
-		}
-		return
+		t.Fatalf("SQL Server 2025's PFX: %v", err)
 	}
 	if k.Thumbprint != "9C82C6069FDE173E437E9EDD304DC6F4111246EF" {
 		t.Fatalf("the PFX's key: %s", k.Thumbprint)
