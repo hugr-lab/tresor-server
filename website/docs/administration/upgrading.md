@@ -217,11 +217,16 @@ Nothing else: no migration of the Kubernetes store, no CRD changed, no setting r
 ### Upgrading to the next release (spec 039; unreleased)
 
 - **Nothing to migrate**; nothing changes until set. **New**: SQL Server backup keys whose private key never
-  leaves the service ([SQL Server backup keys](../backup-keys.md)) - tresor's computed parameters (its specs/048):
-  `POST /v1/secrets/{name}/mint`, `capabilities.mint`, material `operations`, descriptor `public`. The key is sealed
-  in the service (imported by `tresor-server unwrap-key import` or the console's **Backup keys**, never through a
-  DuckDB) or held in Azure Key Vault (`mint+unwrap://azkv/<vault>/<key>`). Settings: `mint` (its rate limits and
-  `cache_ttl`) and `public_params`, with defaults ([Configuration](../configuration.md)).
+  reaches a DuckDB ([SQL Server backup keys](../backup-keys.md)) - tresor's computed parameters (its specs/048 and
+  050): `POST /v1/secrets/{name}/mint`, `capabilities.mint`, the `unwrap` param served as stored. The key is a secret like any,
+  written by an administrator: a key record of the service's own type `tresor_unwrap_key`
+  (`mint+unwrap://key/<name>`, never served, as a service login), a secret in a vault
+  (`mint+unwrap://ref+<source>://…`), or a key in Azure Key Vault (`mint+unwrap://azkv/<vault>/<key>`, OAEP only).
+  SQL Server 2017-2022's PKCS#1 v1.5 and 1024-bit keys are served for the first two, and EKM keys (SQL Server
+  Connector's, by their thumbprints) in Key Vault. Settings: `mint` (its rate limits and `cache_ttl`), with
+  defaults ([Configuration](../configuration.md)).
+- **A replace that changes a secret's type into or out of `tresor_service_login` or `tresor_unwrap_key` is now
+  refused** (`422`): delete the secret and write it anew instead.
 - **One check before you start**: a named reference source called `key` is now refused (the name is reserved for
   `mint+unwrap://key/…`): rename it, and the references that use it.
 - **For a key in Key Vault**: `material.azkv.allow[].keys` (or a named azkv source's `allow[].keys`) - the key-name
