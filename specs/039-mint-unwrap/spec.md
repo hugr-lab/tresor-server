@@ -1,6 +1,7 @@
 # Spec 039: a key that never leaves the service - SQL Server backup keys unwrapped by a mint
 
-- **Status**: accepted (the owner, 2026-11-28: "задачу принимаем"; "получи последнюю согласованную версию и давай")
+- **Status**: implemented - phases 1 (sealed keys) and 2 (Azure Key Vault), in 0.9.0; phases 3-5 (AWS KMS, GCP
+  Cloud KMS, OpenBao / Vault Transit) to come (accepted by the owner, 2026-11-28)
 - **Date**: 2026-11-28
 - **Author**: hugr lab
 - **With**: tresor specs/048 (the protocol: `capabilities.mint`, `POST /v1/secrets/{name}/mint`, `operations`,
