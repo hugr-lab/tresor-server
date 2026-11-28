@@ -183,3 +183,163 @@ func TestKeyRecordBundle(t *testing.T) {
 		t.Fatalf("a v1.5 vector by the bundle: %d %s", r.status, r.brief())
 	}
 }
+
+// tresor's protocol after specs/050: every exit of a mint is audited with its outcome (ok, invalid_input,
+// rate_limited, denied, refused - unwrap_akv_test - not_found, error) and the request's operation, never the input or
+// the value; the operation compares as written (lower case), the param in any case (by the secret's own name)
+func TestMintAuditOutcomes(t *testing.T) {
+	f := newFixture(t, "")
+	buf := audited(f, audit.All)
+	k := syntheticKey(t, "2048")
+	f.do("PUT", "/v1/secrets/backup", f.admin, keyRecord(k.PEM))
+	raw, _ := json.Marshal(map[string]any{"type": "mssql_backup_key", "params": map[string]any{
+		"Private_Key": "mint+unwrap://key/backup", "certificates": map[string]any{"type": "VARCHAR[]", "value": []string{b64(k)}}}})
+	if r := f.do("PUT", "/v1/secrets/restore", f.admin, string(raw)); r.status != 201 {
+		t.Fatalf("the secret: %d %s", r.status, r.brief())
+	}
+	f.do("PUT", "/v1/secrets/restore/grants/a", f.admin, `{"principal":"role:analysts","verbs":["use"]}`)
+	v := mintVectors(t)["rsa2048_aes_256"]
+	req := func(param, operation string) string {
+		raw, _ := json.Marshal(map[string]any{"param": param, "operation": operation, "input": v.input(t)})
+		return string(raw)
+	}
+	type exit struct {
+		secret, caller, body string
+		status               int
+		outcome, operation   string
+	}
+	for name, c := range map[string]exit{
+		"ok, the param in another case": {"restore", f.alice, req("private_key", "unwrap"), 200, "ok", "unwrap"},
+		"the body no object":            {"restore", f.alice, `[1]`, 422, "invalid_input", ""},
+		"no operation":                  {"restore", f.alice, req("private_key", ""), 422, "invalid_input", ""},
+		"another operation":             {"restore", f.alice, req("private_key", "sign"), 404, "not_found", "sign"},
+		"the operation upper case":      {"restore", f.alice, req("private_key", "UNWRAP"), 404, "not_found", "(not an operation)"},
+		"the operation mixed case":      {"restore", f.alice, req("private_key", "Unwrap"), 404, "not_found", "(not an operation)"},
+		"a param no operation":          {"restore", f.alice, req("certificates", "unwrap"), 404, "not_found", "unwrap"},
+		"no such param":                 {"restore", f.alice, req("nope", "unwrap"), 404, "not_found", "unwrap"},
+		"invisible":                     {"restore", f.carol, req("private_key", "unwrap"), 404, "not_found", ""},
+		"the key record":                {"backup", f.admin, req("keys", "unwrap"), 404, "not_found", ""},
+		"no use":                        {"restore", f.admin, req("private_key", "unwrap"), 403, "denied", ""},
+	} {
+		buf.Reset()
+		f.srv.mintLimit = mintLimiter{}
+		r := f.do("POST", "/v1/secrets/"+c.secret+"/mint", c.caller, c.body)
+		if r.status != c.status {
+			t.Errorf("%s: %d %s", name, r.status, r.brief())
+			continue
+		}
+		e := find(events(t, buf), audit.KindMint, c.outcome, c.secret)
+		if e == nil || e.Operation != c.operation {
+			t.Errorf("%s: the event %+v, want outcome %s, operation %q", name, e, c.outcome, c.operation)
+			continue
+		}
+		if c.outcome == "ok" && e.Param != "Private_Key" {
+			t.Errorf("%s: the param audited by the secret's own name: %q", name, e.Param)
+		}
+	}
+	// the rate limit
+	buf.Reset()
+	f.srv.cfg.Mint.Burst, f.srv.cfg.Mint.PerSecond = 1, 1
+	f.srv.mintLimit = mintLimiter{}
+	f.do("POST", "/v1/secrets/restore/mint", f.alice, req("private_key", "unwrap"))
+	if r := f.do("POST", "/v1/secrets/restore/mint", f.alice, req("private_key", "unwrap")); r.status != 429 {
+		t.Fatalf("past the burst: %d", r.status)
+	}
+	if e := find(events(t, buf), audit.KindMint, "rate_limited", "restore"); e == nil || e.Operation != "unwrap" {
+		t.Fatalf("a rate-limited mint's event: %+v", e)
+	}
+	f.srv.cfg.Mint.Burst, f.srv.cfg.Mint.PerSecond = 0, 0
+	// error: the key record gone (500 service_error)
+	buf.Reset()
+	f.srv.mintLimit = mintLimiter{}
+	f.do("DELETE", "/v1/secrets/backup", f.admin, "")
+	if r := f.do("POST", "/v1/secrets/restore/mint", f.alice, req("private_key", "unwrap")); r.status != 500 {
+		t.Fatalf("the key record gone: %d", r.status)
+	}
+	if e := find(events(t, buf), audit.KindMint, "error", "restore"); e == nil || e.Reason != "service_error" {
+		t.Fatalf("an erring mint's event: %+v", e)
+	}
+	if strings.Contains(buf.String(), v.input(t)) || strings.Contains(buf.String(), v.value(t)) {
+		t.Fatal("the audit holds the input or the value")
+	}
+}
+
+// the reserved form (tresor's protocol after specs/050): a VARCHAR served beginning mint+<operation>:// (lower case)
+// is a computed param - so a write may not store what would be served so without being a reference this service
+// computes: an escaped literal of any operation, a typed VARCHAR too; the refusal names the param, never the value.
+// Another spelling is no operation, an escape of it a literal; a string in a list is no VARCHAR a client reads so.
+func TestMintReservedForm(t *testing.T) {
+	f := newFixture(t, "")
+	k := syntheticKey(t, "2048")
+	f.do("PUT", "/v1/secrets/backup", f.admin, keyRecord(k.PEM))
+	put := func(value string) reply {
+		return f.do("PUT", "/v1/secrets/w", f.admin, `{"type":"other","provider":"config","params":{"note":`+value+`}}`)
+	}
+	for name, value := range map[string]string{
+		"an escaped unwrap":       `"mint++unwrap://key/backup"`,
+		"an escaped unwrap, junk": `"mint++unwrap://anything"`,
+		"an escaped claim":        `"mint++claim://sub"`,
+		"an escaped login":        `"mint++login://x"`,
+		"an escaped op of digits": `"mint++a-b_9://x"`,
+		"a typed escape":          `{"type":"VARCHAR","value":"mint++claim://sub"}`,
+		"a typed escape, varchar": `{"type":" varchar ","value":"mint++unwrap://x"}`,
+		"a typed sign":            `{"type":"VARCHAR","value":"mint+sign://key/k"}`,
+		"a bare sign":             `"mint+sign://key/k"`,
+		"another spelling":        `"mint+Unwrap://key/backup"`,
+	} {
+		r := put(value)
+		if r.status != 422 || r.problemType(t) != "invalid_secret" || !strings.Contains(string(r.body), `\"note\"`) {
+			t.Errorf("%s: %d %s", name, r.status, r.body)
+			continue
+		}
+		if op := value[strings.Index(value, "mint+")+5 : strings.Index(value, "://")]; strings.Contains(string(r.body), strings.TrimLeft(op, "+")+"://") {
+			t.Errorf("%s: the refusal quotes the value: %s", name, r.body)
+		}
+	}
+	// stored as given: an escape not of the reserved form (served mint++…, mint+Claim://…, mint+x), an escape in a
+	// list, a typed reference to unwrap in any case of its type
+	for name, value := range map[string]string{
+		"two pluses":         `"mint+++unwrap://k"`,
+		"an escape, upper":   `"mint++Claim://x"`,
+		"no scheme":          `"mint++x"`,
+		"in a list":          `{"type":"VARCHAR[]","value":["mint++unwrap://k"]}`,
+		"a typed reference":  `{"type":"varchar","value":"mint+unwrap://key/backup"}`,
+		"the former marker":  `"computed"`,
+		"an escaped mint+ +": `"mint++unwrap:/x"`,
+	} {
+		if r := put(value); r.status != 201 && r.status != 200 {
+			t.Errorf("%s: %d %s", name, r.status, r.body)
+		}
+	}
+	// a stored mint+Unwrap:// would be no computed param: unwrap.IsOperation compares the scheme as written
+	if unwrap.IsOperation("x", json.RawMessage(`"mint+Unwrap://key/backup"`)) || unwrap.IsOperation("x", json.RawMessage(`"MINT+unwrap://key/backup"`)) {
+		t.Fatal("another spelling is computed")
+	}
+	if !unwrap.IsOperation("x", json.RawMessage(`{"type":" VARCHAR","value":"mint+unwrap://key/backup"}`)) {
+		t.Fatal("a typed reference is not computed")
+	}
+}
+
+// two params whose names differ only in case are refused at a write (422 invalid_secret naming both): DuckDB's keys
+// are case-insensitive, and a mint finds its param in any case (as tresor's reference server)
+func TestParamsCaseDuplicates(t *testing.T) {
+	f := newFixture(t, "")
+	k := syntheticKey(t, "2048")
+	f.do("PUT", "/v1/secrets/backup", f.admin, keyRecord(k.PEM))
+	for name, params := range map[string]string{
+		"a reference and a value": `"private_key":"mint+unwrap://key/backup","Private_Key":"x"`,
+		"two values":              `"host":"a","HOST":"b"`,
+		"Unicode folding":         `"k":"a","K":"b"`,
+	} {
+		r := f.do("PUT", "/v1/secrets/dup", f.admin, `{"type":"mssql_backup_key","provider":"config","params":{`+params+`}}`)
+		if r.status != 422 || r.problemType(t) != "invalid_secret" || !strings.Contains(string(r.body), "differ only in case") {
+			t.Errorf("%s: %d %s", name, r.status, r.body)
+		}
+	}
+	if r := f.do("PUT", "/v1/secrets/dup", f.admin, `{"type":"x","provider":"config","params":{"host":"a","hosts":"b"}}`); r.status != 201 {
+		t.Fatalf("distinct names: %d %s", r.status, r.body)
+	}
+	if a, b, ok := caseDuplicate(map[string]json.RawMessage{"Unwrap": nil, "unwrap": nil, "x": nil}); !ok || a != "Unwrap" || b != "unwrap" {
+		t.Fatalf("caseDuplicate: %q %q %v", a, b, ok)
+	}
+}

@@ -132,9 +132,15 @@ GRANT … -- use, to the narrow role that restores backups
 
 - `private_key` is **computed**: a param of any name is, when its value (a string, or a `VARCHAR`) is the
   reference to its operation, `mint+unwrap://…`. The material serves it as stored, the reference and never a key;
-  tresor computes it by a mint that names the param and the operation. A literal that would be served as a string
-  reading `mint+unwrap://` (the generators' escape `mint++unwrap://…`) is refused at the write: that is the
-  service's own syntax.
+  tresor computes it by a mint that names the param and the operation. The form is reserved: a `VARCHAR` beginning
+  `mint+<operation>://` (an operation is lower case, `[a-z0-9_-]+`; `mint+Unwrap://` is no reference to `unwrap`)
+  is a computed param, never a literal. So a write is refused (`422 invalid_secret`, naming the param) when a
+  `VARCHAR` - a string or a typed `VARCHAR` - would be served so without being a reference this service computes:
+  the generators' escape of any operation (`mint++unwrap://…`, `mint++claim://…`), or `mint+<operation>://…` for an
+  operation it does not serve (`mint+sign://…`). A string inside a list or a map is not such a `VARCHAR`.
+- Parameter names are case-insensitive, as DuckDB's: two that differ only in case (`private_key` and
+  `Private_Key`) are refused at the write (`422 invalid_secret`, naming both), and a mint names its param in any
+  case. The operation it names is compared as written.
 - **At the write the service checks the reference, and only that**:
   - `key/<name>`: a `tresor_unwrap_key` of that name, on which the **writer holds `update`** (tresor specs/050).
     Otherwise anyone allowed to create a secret could compute with a key they cannot manage. The check is the
@@ -197,12 +203,14 @@ GRANT … -- use, to the narrow role that restores backups
 
 ### The audit
 
-Each mint is an event of kind `mint`: the secret, the caller (`principal`, and `actor` under a grant), `param`,
-`thumbprint` (the certificate used), `bits` (its key's size, so an operator sees 1024-bit keys), `padding` (the one
+Each mint is an event of kind `mint`: the secret, the caller (`principal`, and `actor` under a grant), `param` (by
+the secret's own name for it), `operation` (the request's, as sent when it is spelled as one; else `(not an
+operation)`), `thumbprint` (the certificate used), `bits` (its key's size, so an operator sees 1024-bit keys), `padding` (the one
 that served: `oaep-sha256` or `pkcs1v15`), `input` (`sha256:<hex>` of the input), `context`, and the `outcome`:
-`ok`, `invalid_input`, `rate_limited`, `denied`, or `refused` (Key Vault refused the service). It never holds the
-key, the input or the value. The thumbprints show which certificates are still read; `tresor.mint.operations`
-counts the mints by outcome.
+`ok`, `invalid_input`, `rate_limited`, `denied` (no `use`), `refused` (Key Vault refused the
+service), `not_found` (a secret it cannot see, a key record, a param or an operation the secret does not compute),
+or `error` (`500`, `503`). Every mint has one. It never holds the key, the input or the value. The thumbprints show
+which certificates are still read; `tresor.mint.operations` counts the mints by outcome.
 
 ## In Azure Key Vault
 

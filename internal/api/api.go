@@ -593,7 +593,41 @@ type secretBody struct {
 	Comment    *string                    `json:"comment"`
 }
 
-// validParams: every value a string or {type, value} (protocol, Material).
+// caseDuplicate finds two params whose names are equal under case folding (strings.EqualFold), the first two in
+// sorted order: DuckDB's secret keys are case-insensitive, and a mint finds its param in any case (tresor specs/050,
+// as its reference server).
+func caseDuplicate(params map[string]json.RawMessage) (string, string, bool) {
+	names := make([]string, 0, len(params))
+	for k := range params {
+		names = append(names, k)
+	}
+	slices.Sort(names)
+	seen := make(map[string]string, len(names))
+	for _, k := range names {
+		folded := foldKey(k)
+		if first, ok := seen[folded]; ok {
+			return first, k, true
+		}
+		seen[folded] = k
+	}
+	return "", "", false
+}
+
+// foldKey is a name's case-folding key: each rune the least of its simple-folding orbit, so two names have the same
+// key exactly when strings.EqualFold says they are equal.
+func foldKey(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		least := r
+		for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {
+			least = min(least, f)
+		}
+		b.WriteRune(least)
+	}
+	return b.String()
+}
+
 // duplicateKeys says whether a JSON object repeats a key (a map keeps only one of them).
 func duplicateKeys(raw json.RawMessage) bool {
 	dec := json.NewDecoder(strings.NewReader(string(raw)))
@@ -619,7 +653,11 @@ func duplicateKeys(raw json.RawMessage) bool {
 	return false
 }
 
+// validParams: every value a string or {type, value} (protocol, Material), no two names equal in any case.
 func validParams(params map[string]json.RawMessage, redact []string) error {
+	if a, b, ok := caseDuplicate(params); ok {
+		return fmt.Errorf("parameters %q and %q differ only in case: a secret's parameter names are case-insensitive", a, b)
+	}
 	for key, raw := range params {
 		if key == "" {
 			return errors.New("an empty parameter name")

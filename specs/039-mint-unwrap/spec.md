@@ -1,7 +1,7 @@
 # Spec 039: a key that never reaches a DuckDB - SQL Server backup keys unwrapped by a mint
 
 - **Status**: in progress - Azure Key Vault (phase 2) in main, unreleased; the keys by reference, PKCS#1 v1.5 and
-  RSA 1024 (tresor specs/050, draft) on this branch; the end-to-end acceptance with mssql before a release; phases
+  RSA 1024 (tresor specs/050, in tresor's main at 86406d3) on this branch; the end-to-end acceptance with mssql before a release; phases
   3-5 (AWS KMS, GCP Cloud KMS, OpenBao / Vault Transit) to come
 - **Date**: 2026-11-28
 - **Author**: hugr lab
@@ -51,8 +51,21 @@ no such configuration.
   or a typed `VARCHAR`, is the reference to its operation. The material serves it as stored, whatever its name.
 - The mint is `{param, operation, input, context}`: the param's stored value must be `mint+<operation>://…` for an
   operation this version serves (`unwrap`), else `404`; no `operation` is the one `422`.
-- A write checks every param holding a `mint+unwrap://` value as a reference, and refuses an escaped literal served
-  as `mint+unwrap://…` (`mint++unwrap://…`): the service's own syntax.
+- An operation is lower case (`[a-z0-9_-]+`); another spelling is another operation: the request's `operation` is
+  compared as written with the stored `mint+<operation>://`, and "is computed" is a case-sensitive prefix
+  (`mint+Unwrap://` is no reference). The request's `param` matches in any case (DuckDB's keys are
+  case-insensitive), audited by the secret's own name.
+- The reserved form: a `VARCHAR` served beginning `mint+<operation>://` is a computed param. A write checks every
+  param holding a `mint+unwrap://` value (a string or a typed `VARCHAR`) as a reference, and refuses (`422
+  invalid_secret`, naming the param, never the value) a `VARCHAR` that would be served so without being one: an
+  escaped literal of any operation (`mint++unwrap://…`, `mint++claim://…`, a typed `VARCHAR` too - our generators
+  read both), or `mint+<operation>://…` for an operation neither served nor a generator's kind. A generator
+  (`mint+claim://…`) is resolved at a read, never served as written; a string in a list or a map is no `VARCHAR`
+  a client takes so, and is stored as given.
+- **Case-duplicate params refused**: two params whose names are equal under case folding (`strings.EqualFold`:
+  `Private_Key` and `private_key`, `k` and `K` the Kelvin sign) are `422 invalid_secret` at a `PUT` and the
+  console's params edit, naming both. protocol.md says nothing of it; tresor's reference server refuses so
+  (`validParams`, 86406d3), since a mint finds its param in any case and DuckDB's secret keys are case-insensitive.
 - A read and a mint judge the record as read with its material: written anew as a key record, or without the
   caller's `use`, between the descriptor's read and the material's, it is not served.
 - A key record's type at a reference's write is read from its descriptor, never unsealed.
@@ -111,8 +124,8 @@ like any (the owner: no marker rule).
 
 ### The mint
 
-`POST /v1/secrets/{name}/mint` `{"param": "unwrap", "input": "<base64>", "context": {"thumbprint": "<hex>",
-"padding": "oaep-sha256" | "pkcs1v15"}}`:
+`POST /v1/secrets/{name}/mint` `{"param": "private_key", "operation": "unwrap", "input": "<base64>", "context":
+{"thumbprint": "<hex>", "padding": "oaep-sha256" | "pkcs1v15"}}`:
 
 1. **Who**: the caller holds `use` on the secret (under a delegation grant, the server's grants, both identities
    audited); invisible `404`, no `use` `403 no_verb` (`actor_not_allowed` under a grant), a param that is no operation
@@ -145,9 +158,12 @@ like any (the owner: no marker rule).
 8. **One error**: every failure of the computation is the same `422 invalid_input` with a fixed detail; the step is
    in the log, never a byte.
 9. **Answer**: `200 {"value": "<base64 PLAINTEXTKEYBLOB>", "cache_ttl": <s>}`, `Cache-Control: no-store`.
-10. **Audit** (kind `mint`): the secret, the caller (both identities under a grant), the param, the certificate's
+10. **Audit** (kind `mint`): the secret, the caller (both identities under a grant), the param (the secret's own
+    name), the request's `operation` (as sent when spelled as one, else `(not an operation)`), the certificate's
     thumbprint, the key's `bits`, the `padding` that served, sha256(input), the context, the outcome (`ok`,
-    `invalid_input`, `rate_limited`, `denied`, `refused`); never the key, the input or the value.
+    `invalid_input`, `rate_limited`, `denied`, `refused`, `not_found`, `error`) - every exit of the mint has one, by
+    its answer (`404` `not_found`, `401`/`403` `denied`, `500`/`503` `error`) unless the handler names it
+    (`refused`); `tresor.mint.operations` counts them all; never the key, the input or the value.
 
 ### EKM: an asymmetric key in Key Vault (tresor specs/050)
 

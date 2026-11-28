@@ -72,7 +72,7 @@ type Event struct {
 	Time      time.Time `json:"time"`
 	Audit     string    `json:"audit"`
 	Kind      string    `json:"kind"`
-	Outcome   string    `json:"outcome"`          // ok, denied, invalid, precondition, refused, error
+	Outcome   string    `json:"outcome"`          // ok, denied, invalid, precondition, refused, error; a mint's also invalid_input, rate_limited, not_found
 	Reason    string    `json:"reason,omitempty"` // the protocol's problem type, for a refusal or an error
 	Detail    string    `json:"detail,omitempty"` // created, replaced, exchanged, revoked, minted, refreshed
 	Principal string    `json:"principal,omitempty"`
@@ -86,6 +86,7 @@ type Event struct {
 	// a mint's (spec 039): the operation's param, the key used (its certificate's thumbprint, its modulus' bits, the padding that served),
 	// the input's SHA-256 (sha256:<hex>) and the context it was sent with - never the key, the input or the value
 	Param      string            `json:"param,omitempty"`
+	Operation  string            `json:"operation,omitempty"` // the request's operation (unwrap), as sent when it is one by its form
 	Thumbprint string            `json:"thumbprint,omitempty"`
 	Bits       int               `json:"bits,omitempty"`
 	Padding    string            `json:"padding,omitempty"` // the padding that served: oaep-sha256, pkcs1v15
@@ -164,6 +165,7 @@ func record(e Event) otellog.Record {
 	add("tresor.target", e.Target)
 	add("tresor.request_id", e.RequestID)
 	add("tresor.param", e.Param)
+	add("tresor.operation", e.Operation)
 	add("tresor.thumbprint", e.Thumbprint)
 	add("tresor.padding", e.Padding)
 	add("tresor.input", e.Input)

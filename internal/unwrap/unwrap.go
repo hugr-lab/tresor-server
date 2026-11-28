@@ -16,6 +16,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 
 	"github.com/hugr-lab/tresor-server/internal/material"
@@ -40,6 +41,29 @@ const MaxInput = 512
 // IsType says whether a record's type is the key record's.
 func IsType(typ string) bool { return strings.EqualFold(typ, Type) }
 
+// reservedForm is what a client takes for a computed param's reference, whatever the operation (tresor's protocol
+// reserves it): a VARCHAR beginning mint+<operation>://, an operation lower case. Another spelling is another
+// operation: mint+Unwrap:// is no reference to unwrap.
+var reservedForm = regexp.MustCompile(`^mint\+([a-z0-9_-]+)://`)
+
+// operationName is an operation's spelling: lower case.
+var operationName = regexp.MustCompile(`^[a-z0-9_-]+$`)
+
+// OperationName says whether a text is an operation's name, as the reserved form spells one.
+func OperationName(op string) bool { return operationName.MatchString(op) }
+
+// ReservedOperation is the operation a text names when it is of the reserved form mint+<operation>://….
+func ReservedOperation(text string) (string, bool) {
+	m := reservedForm.FindStringSubmatch(text)
+	if m == nil {
+		return "", false
+	}
+	return m[1], true
+}
+
+// TextOf is a param's text when it is a VARCHAR: a string, or a typed VARCHAR's value (the type in any case).
+func TextOf(raw json.RawMessage) (string, bool) { return textOf(raw) }
+
 // textOf is a param's text: a string, or a typed VARCHAR's value.
 func textOf(raw json.RawMessage) (string, bool) {
 	var s string
@@ -50,15 +74,15 @@ func textOf(raw json.RawMessage) (string, bool) {
 		Type  string `json:"type"`
 		Value string `json:"value"`
 	}
-	if json.Unmarshal(raw, &typed) == nil && strings.EqualFold(typed.Type, "VARCHAR") {
+	if json.Unmarshal(raw, &typed) == nil && strings.EqualFold(strings.TrimSpace(typed.Type), "VARCHAR") {
 		return typed.Value, true
 	}
 	return "", false
 }
 
 // IsOperation says whether a param, of any name, is computed (tresor specs/050): its value (a string, or a typed
-// VARCHAR's) the reference to its operation, mint+unwrap://... - served as stored (the reference, never a key),
-// computed by a mint that names the operation.
+// VARCHAR's) the reference to its operation, mint+unwrap://... (the scheme as written: lower case) - served as
+// stored (the reference, never a key), computed by a mint that names the operation.
 func IsOperation(name string, raw json.RawMessage) bool {
 	text, ok := textOf(raw)
 	return ok && strings.HasPrefix(text, RefPrefix)

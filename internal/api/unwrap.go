@@ -31,12 +31,9 @@ import (
 	"sync"
 	"time"
 
-	"go.opentelemetry.io/otel/attribute"
-
 	"github.com/hugr-lab/tresor-server/internal/auth"
 	"github.com/hugr-lab/tresor-server/internal/material"
 	"github.com/hugr-lab/tresor-server/internal/state"
-	"github.com/hugr-lab/tresor-server/internal/telemetry"
 	"github.com/hugr-lab/tresor-server/internal/unwrap"
 )
 
@@ -109,9 +106,13 @@ func (s *Server) checkOperations(ctx context.Context, c *auth.Caller, typ string
 	return redact, nil
 }
 
-// refuseEscapedOperations refuses a literal that would be served as a string reading mint+<operation>:// for an
-// operation this version serves - mint++unwrap://..., which generators' escape serves as mint+unwrap://...: that is
-// the service's own syntax, never a literal (tresor specs/050).
+// refuseEscapedOperations refuses a param that would be served as the reserved form without being a reference this
+// service computes (tresor's protocol, Computed parameters: a VARCHAR a service serves beginning
+// mint+<operation>://, an operation lower case, is a computed param, never a literal). Of a VARCHAR - a string or a
+// typed VARCHAR, both of which the generators read: an escaped literal mint++<operation>://… of any operation
+// (served with one + dropped), and mint+<operation>://… for an operation that is neither served here nor a
+// generator's kind. A bare mint+<kind>://… of a generator is resolved at a read and never served as written; a
+// string in a list, a map or a struct is no VARCHAR a client reads so. The refusal names the param, never its value.
 func refuseEscapedOperations(params map[string]json.RawMessage) error {
 	keys := make([]string, 0, len(params))
 	for k := range params {
@@ -119,17 +120,23 @@ func refuseEscapedOperations(params map[string]json.RawMessage) error {
 	}
 	sort.Strings(keys)
 	for _, k := range keys {
-		_, _, err := walkStrings(params[k], func(text string) (string, bool, error) {
-			for _, op := range servedOperations {
-				if strings.HasPrefix(text, "mint++"+op+"://") {
-					return "", false, fmt.Errorf("parameter %q would be served as mint+%s://…, the service's own reference "+
-						"to an operation: never a literal", k, op)
-				}
+		text, ok := unwrap.TextOf(params[k])
+		if !ok {
+			continue
+		}
+		if lit, escaped := strings.CutPrefix(text, generatorPrefix+"+"); escaped {
+			if _, reserved := unwrap.ReservedOperation(generatorPrefix + lit); reserved {
+				return fmt.Errorf("parameter %q is an escaped literal served as mint+<operation>://…, the form a client "+
+					"takes for a computed parameter: write a reference to an operation this service serves (%s), or "+
+					"another value", k, strings.Join(servedOperations, ", "))
 			}
-			return text, false, nil
-		})
-		if err != nil {
-			return err
+			continue
+		}
+		if op, reserved := unwrap.ReservedOperation(text); reserved && !slices.Contains(servedOperations, op) &&
+			!slices.Contains(generatorKinds, op) {
+			return fmt.Errorf("parameter %q is of the form mint+<operation>://…, which a client takes for a computed "+
+				"parameter, for an operation this service does not serve (it serves %s)", k,
+				strings.Join(servedOperations, ", "))
 		}
 	}
 	return nil
@@ -204,7 +211,6 @@ func (s *Server) mintSecret(w http.ResponseWriter, r *http.Request) {
 			level = slog.LevelInfo
 		}
 		s.log.Log(r.Context(), level, "a mint did not compute", "secret", r.PathValue("name"), "reason", reason) // the step, never a byte
-		telemetry.Add(r.Context(), telemetry.Operations, attribute.String("outcome", "invalid_input"))
 		o.outcome = "invalid_input"
 		problem(w, http.StatusUnprocessableEntity, "invalid_input", invalidInput)
 	}
@@ -245,13 +251,37 @@ func (s *Server) mintSecret(w http.ResponseWriter, r *http.Request) {
 		refuseInput("the body is not {param, operation, input, context?}")
 		return
 	}
-	// the param's stored value names the operation that computes it, and the request the same (tresor specs/050)
-	ref, declared := unwrap.Operations(full.Params)[body.Param]
-	if !declared || !slices.Contains(servedOperations, body.Operation) || !strings.HasPrefix(ref, "mint+"+body.Operation+"://") {
+	// the request's operation, audited when it is one by its form (lower case: another spelling is another
+	// operation) - never the caller's text otherwise
+	if unwrap.OperationName(body.Operation) && len(body.Operation) <= 64 {
+		o.event.Operation = body.Operation
+	} else {
+		o.event.Operation = "(not an operation)"
+	}
+	// the param in any case, as DuckDB's keys compare (a write refuses two that differ only in case); audited by
+	// the secret's own name for it, never the caller's text
+	param := ""
+	if _, exact := full.Params[body.Param]; exact {
+		param = body.Param
+	} else { // in any case: the first in order, the same each time (a secret written before case duplicates were refused may hold two)
+		names := make([]string, 0, len(full.Params))
+		for k := range full.Params {
+			names = append(names, k)
+		}
+		sort.Strings(names)
+		if i := slices.IndexFunc(names, func(k string) bool { return strings.EqualFold(k, body.Param) }); i >= 0 {
+			param = names[i]
+		}
+	}
+	o.event.Param = param
+	// the param's stored value names the operation that computes it, and the request the same, as written (tresor
+	// specs/050)
+	ref, declared := unwrap.Operations(full.Params)[param]
+	if param == "" || !declared || !slices.Contains(servedOperations, body.Operation) ||
+		!strings.HasPrefix(ref, "mint+"+body.Operation+"://") {
 		problem(w, http.StatusNotFound, "not_found", "the secret declares no such operation")
 		return
 	}
-	o.event.Param = body.Param // one of the secret's own params
 	sum := sha256.Sum256([]byte(body.Input))
 	input, decodeErr := base64.StdEncoding.Strict().DecodeString(body.Input)
 	if decodeErr == nil {
@@ -427,7 +457,6 @@ func (s *Server) mintHeld(w http.ResponseWriter, r *http.Request, o *observation
 func (s *Server) minted(w http.ResponseWriter, r *http.Request, o *observation, value []byte, thumbprint string) {
 	defer clear(value)
 	o.event.Thumbprint = thumbprint
-	telemetry.Add(r.Context(), telemetry.Operations, attribute.String("outcome", "ok"))
 	out := map[string]any{"value": base64.StdEncoding.EncodeToString(value)}
 	if ttl := s.cfg.Mint.CacheTTLOr(); ttl > 0 {
 		out["cache_ttl"] = int64(ttl / time.Second)
@@ -646,7 +675,6 @@ func (s *Server) kmsFailed(w http.ResponseWriter, r *http.Request, o *observatio
 	case errors.Is(err, material.ErrKeyRefused):
 		s.log.Warn("the key's source refuses the service", "secret", secret, "key", kref.String(), "reason", err.Error())
 		o.outcome = "refused"
-		telemetry.Add(r.Context(), telemetry.Operations, attribute.String("outcome", "refused"))
 		problem(w, http.StatusForbidden, "mint_refused", "the key's service refuses this service the operation")
 	case errors.Is(err, material.ErrKeyFault):
 		s.log.Error("the key's source answered what the service cannot use", "secret", secret, "key", kref.String(), "reason", err.Error())
@@ -670,7 +698,6 @@ func (s *Server) rateLimited(w http.ResponseWriter, r *http.Request, o *observat
 		return true
 	}
 	o.outcome = "rate_limited"
-	telemetry.Add(r.Context(), telemetry.Operations, attribute.String("outcome", "rate_limited"))
 	w.Header().Set("Retry-After", strconv.Itoa(max(1, int(math.Ceil(wait.Seconds())))))
 	problem(w, http.StatusTooManyRequests, "rate_limited", "too many mints of this secret: try again later")
 	return false
