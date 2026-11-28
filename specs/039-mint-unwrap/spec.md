@@ -41,7 +41,12 @@ versions that may serve it (below). Two kinds:
   normalised (PKCS#8 DER) sealed under the KEK, a write compare-and-set as every other; never the container or the
   password. An existing name gets the certificate as a **new version**; a certificate already a version is refused.
   `delete-version` removes one (never the last), `delete` the record - each refused while a secret's certificates
-  still name it, unless forced. Each change is audited (the OS user as `host:<user>`, the thumbprint).
+  still name it, unless forced. Version numbers are monotonic (the record keeps `next_version`). Each change, and
+  each refusal by its reason, is audited (the OS user as `host:<user>`, the thumbprint).
+  - The in-use refusal is **best-effort**: it cannot hold off an administrator's concurrent write of a secret that
+    names the key (two records, no transaction across them). After a delete the service looks again; a secret that
+    now names the key is a warning and in the delete's audit, and the references check (`tresor-server refs`, the
+    console's) reports every `mint+unwrap://` that does not serve - no such key, a certificate no version holds.
 - **In a KMS** (phases 2-5): the reference names a key in a configured reference source - the same sources,
   credentials and allowlists as `ref+` ([References](../../website/docs/references.md)); `ref+` reads a value,
   `mint+unwrap` calls the source's decrypt and reads nothing:
@@ -96,7 +101,9 @@ the mints' audit, by thumbprint, shows which are still read.
   (in order), no certificate; a KMS's reference in phase 1; the client's `computed` marker written back.
 - Public params: built in for `mssql_backup_key` (`certificates`, `thumbprints`, `certificate`, `thumbprint`), and
   `public_params: {<type>: [..]}` in the configuration for other types (or over the built-in). A public param is
-  never a generated value, a reference, an operation or in `redact_keys`.
+  never a generated value, a reference, an operation or in `redact_keys` (the redaction taken from the same read).
+  A list holds no params (spec 002): for the secrets with public params - and only those - a list opens their
+  material to show them, to a caller who holds `use`.
 
 ### The mint
 
@@ -106,20 +113,28 @@ the mints' audit, by thumbprint, shows which are still read.
    audited); a secret it cannot see `404`, seen with no `use` `403 no_verb` (`actor_not_allowed` under a grant), a
    param not in `operations` `404`. The key itself is granted nothing: only an administrator writes a secret that
    references it (admins manage), and a sealed record is made only by an administrator.
-2. **Rate**: a token bucket per (caller, secret) - `mint: {burst, per_second}`, by default a striped backup's size
-   (64) and 8/s; `429 rate_limited` with `Retry-After`.
+2. **Rate**: a token bucket per (caller, secret) - under a delegation grant the caller is the server (its
+   `ActorIssuer|Actor`), so the users it acts for share one bucket - and one per key version (name and version),
+   every caller's together; each `mint: {burst, per_second}`, by default a striped backup's size (64) and 8/s;
+   `429 rate_limited` with `Retry-After`. In each replica's memory (a limit per replica), bounded: idle buckets swept
+   once a minute, past 4096 a new key shares an overflow bucket.
 3. **The version**: `context.thumbprint` (an object of strings; unknown keys ignored; compared in any case) chooses
    it among the secret's certificates; without one, a secret of one certificate uses it, one of several is refused
    (`invalid_input`) - versions are never tried in turn, so a bad input costs one decryption.
 4. **Unwrap**: base64 (standard, padded) → at most 512 bytes → reversed (CryptoAPI little-endian) → RSA-OAEP,
    SHA-256 and MGF1-SHA-256, no label (Go's `rsa.DecryptOAEP`; or the KMS) → a PLAINTEXTKEYBLOB checked: `bType
    0x08`, `bVersion 0x02`, reserved 0, `aiKeyAlg` (u32 LE) one of AES-128/192/256 (`0x660E/0x660F/0x6610`) or 3DES
-   (`0x6603`), `dwKeySize` (u32 LE) the algorithm's, its bytes present, zeros after them to SQL Server's 44 bytes;
-   answered as decrypted. **Never PKCS#1 v1.5** (a Bleichenbacher oracle).
+   (`0x6603`), `dwKeySize` (u32 LE) the algorithm's; the blob 12 + the key's length up to 44 bytes, the bytes
+   after the key zeros (SQL Server pads to 44); answered as decrypted. **Never PKCS#1 v1.5** (a Bleichenbacher oracle).
 5. **One error**: any failure of the computation - base64, size, an unknown thumbprint, decryption, the blob's
    shape, the KMS's answer - is the same `422 invalid_input` with a fixed detail; the service never says which step
-   failed nor echoes a decrypted byte. A key that does not open is `500 service_error` (an operator's); a KMS that
-   refuses the service `403 mint_refused`, one that does not answer `503` (later phases).
+   failed nor echoes a decrypted byte. **Timing**: the causes the caller already knows from its own request - the
+   base64, the size, a thumbprint none of the secret's certificates, no thumbprint for a secret of several - are
+   refused before any decryption, and so are faster; those that need the key (the decryption, the blob's shape)
+   take one decryption each. No dummy decryption is made: nothing the caller does not know is told by the time. A
+   key that does not open, a key gone, the thumbprint of one of the secret's certificates whose version is gone -
+   `500 service_error` (an operator's); a KMS that refuses the service `403 mint_refused`, one that does not answer
+   `503` (later phases).
 6. **Answer**: `200 {"value": "<base64 PLAINTEXTKEYBLOB>", "cache_ttl": <s>}`.
 7. **Audit** (kind `mint`): the secret, the caller (both identities under a grant), the param, the version's
    thumbprint, sha256(input), the context, the outcome (`ok`, `invalid_input`, `rate_limited`, `denied`,

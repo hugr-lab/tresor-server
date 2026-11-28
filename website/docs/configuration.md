@@ -276,7 +276,7 @@ Web pages that run tresor in DuckDB-wasm call the service from the browser, acro
 | Setting | |
 | --- | --- |
 | `mint.burst` | The mints one caller may make at once on one secret (a token bucket per caller and secret): 1-10000; unset, `64` - a striped backup's files. |
-| `mint.per_second` | The bucket's refill per second: 1-10000; unset, `8`. Past it a mint is `429 rate_limited` with `Retry-After`. |
+| `mint.per_second` | The bucket's refill per second: 1-10000; unset, `8`. Past it a mint is `429 rate_limited` with `Retry-After`. The same bounds apply to each key version's bucket; under a delegation grant the caller is the server. Per replica. |
 | `mint.cache_ttl` | The `cache_ttl` a mint answers - how long tresor may reuse the value, in memory, for the same caller, secret version, input and context: up to `1h`; `0`, none (every use a request); unset, `5m`. |
 | `public_params` | By a secret's type, the params its descriptor shows to a caller who holds `use` (`public`), so a consumer chooses among secrets with no material fetched: `{<type>: [<param>, ...]}`. A type named here takes its list over the built-in one (`mssql_backup_key`: `certificates`, `thumbprints`, `certificate`, `thumbprint`). A param the secret redacts, generates, serves by an operation or reads from a reference is never shown. |
 

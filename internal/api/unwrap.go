@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"math"
 	"net/http"
 	"regexp"
@@ -107,20 +108,21 @@ func (s *Server) withPublic(ctx context.Context, body map[string]any, sec *state
 	if len(names) == 0 || !slices.Contains(verbs, "use") || neverServed(sec) {
 		return
 	}
-	if params == nil {
+	redact := sec.RedactKeys
+	if params == nil { // a list opens the material of the secrets with public params, and only theirs
 		full, err := s.store.Get(ctx, sec.Name)
 		if err != nil {
 			s.log.Warn("a secret's public params could not be read", "secret", sec.Name, "error", err.Error())
 			return
 		}
-		params = full.Params
+		params, redact = full.Params, full.RedactKeys // the same read's: a write between the two never mixes
 	}
 	refs := s.material.Refs(params)
 	gens, _ := generatorsOf(sec.Type, sec.Provider, params, refs)
 	public := map[string]json.RawMessage{}
 	for _, k := range names {
 		raw, ok := params[k]
-		redacted := slices.ContainsFunc(sec.RedactKeys, func(rk string) bool { return strings.EqualFold(rk, k) })
+		redacted := slices.ContainsFunc(redact, func(rk string) bool { return strings.EqualFold(rk, k) })
 		if !ok || redacted || refs[k] || gens[k] != nil || unwrap.IsOperation(raw) {
 			continue
 		}
@@ -150,8 +152,13 @@ type mintBody struct {
 func (s *Server) mintSecret(w http.ResponseWriter, r *http.Request) {
 	c := callerOf(r)
 	o := observed(r)
+	limited := false // past the rate limit: a refusal is logged at Info; before it, at Debug (no log flood)
 	refuseInput := func(reason string) {
-		s.log.Info("a mint did not compute", "secret", r.PathValue("name"), "reason", reason) // the step, never a byte
+		level := slog.LevelDebug
+		if limited {
+			level = slog.LevelInfo
+		}
+		s.log.Log(r.Context(), level, "a mint did not compute", "secret", r.PathValue("name"), "reason", reason) // the step, never a byte
 		telemetry.Add(r.Context(), telemetry.Operations, attribute.String("outcome", "invalid_input"))
 		o.outcome = "invalid_input"
 		problem(w, http.StatusUnprocessableEntity, "invalid_input", invalidInput)
@@ -208,14 +215,15 @@ func (s *Server) mintSecret(w http.ResponseWriter, r *http.Request) {
 		thumbprint = strings.ToUpper(thumbprint)
 		o.event.Context = map[string]string{"thumbprint": thumbprint}
 	}
-	if wait, ok := s.mintLimit.take(c.Owner()+"\x00"+c.Actor+"\x00"+full.Name, s.now(), s.cfg.Mint.BurstOr(),
-		s.cfg.Mint.PerSecondOr()); !ok {
-		o.outcome = "rate_limited"
-		telemetry.Add(r.Context(), telemetry.Operations, attribute.String("outcome", "rate_limited"))
-		w.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(wait.Seconds()))))
-		problem(w, http.StatusTooManyRequests, "rate_limited", "too many mints of this secret: try again later")
+	// the caller's bucket: under a delegation grant the server's (its users share it - K users are not K bursts)
+	caller := c.Owner()
+	if c.Actor != "" {
+		caller = "actor:" + c.ActorIssuer + "|" + c.Actor
+	}
+	if !s.rateLimited(w, r, o, caller+"\x00"+full.Name) {
 		return
 	}
+	limited = true
 	if decodeErr != nil || strings.ContainsAny(body.Input, "\r\n") {
 		refuseInput("the input is not base64")
 		return
@@ -252,8 +260,15 @@ func (s *Server) mintSecret(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case hasThumbprint:
 		candidates = slices.DeleteFunc(candidates, func(v unwrap.Version) bool { return v.Thumbprint != thumbprint })
+		if len(candidates) == 0 && slices.ContainsFunc(certs, func(c []byte) bool { return unwrap.Thumbprint(c) == thumbprint }) {
+			// the secret's own certificate, whose version is gone (deleted by force): an operator's
+			s.log.Error("no version of the sealed key holds a certificate of the secret", "secret", full.Name, "key", name,
+				"thumbprint", thumbprint)
+			problem(w, http.StatusInternalServerError, "service_error", "no version of the operation's key serves the secret's certificate")
+			return
+		}
 		if len(candidates) == 0 {
-			refuseInput("the context's thumbprint is none of the secret's versions")
+			refuseInput("the context's thumbprint is none of the secret's certificates")
 			return
 		}
 	case len(certs) > 1:
@@ -261,6 +276,10 @@ func (s *Server) mintSecret(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	used := candidates[0]
+	// and the key version's own bucket: every caller's mints with it, together
+	if !s.rateLimited(w, r, o, "key\x00"+name+"\x00"+strconv.Itoa(used.Version)) {
+		return
+	}
 	priv, err := used.Open()
 	if err != nil {
 		s.log.Error("a sealed key's version does not open", "key", name, "version", used.Version, "error", err.Error())
@@ -283,10 +302,26 @@ func (s *Server) mintSecret(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
-// mintLimiter is a token bucket per caller and secret (spec 039), in this replica's memory.
+// rateLimited takes a token of key's bucket, or answers 429 rate_limited with Retry-After; false when it did.
+func (s *Server) rateLimited(w http.ResponseWriter, r *http.Request, o *observation, key string) bool {
+	wait, ok := s.mintLimit.take(key, s.now(), s.cfg.Mint.BurstOr(), s.cfg.Mint.PerSecondOr())
+	if ok {
+		return true
+	}
+	o.outcome = "rate_limited"
+	telemetry.Add(r.Context(), telemetry.Operations, attribute.String("outcome", "rate_limited"))
+	w.Header().Set("Retry-After", strconv.Itoa(max(1, int(math.Ceil(wait.Seconds())))))
+	problem(w, http.StatusTooManyRequests, "rate_limited", "too many mints of this secret: try again later")
+	return false
+}
+
+// mintLimiter is token buckets (spec 039) - per caller and secret, and per key version - in this replica's memory:
+// a limit per replica. Bounded: idle (full) buckets are swept at most once a minute, and past maxBuckets a new key
+// shares one overflow bucket - memory never grows with the callers, and no caller gets a fresh burst by crowding.
 type mintLimiter struct {
 	mu      sync.Mutex
 	buckets map[string]*bucket
+	swept   time.Time
 }
 
 type bucket struct {
@@ -294,8 +329,12 @@ type bucket struct {
 	at     time.Time
 }
 
-// maxBuckets: past this, full buckets (idle callers) are dropped.
-const maxBuckets = 4096
+// maxBuckets bounds the buckets kept; sweepEvery is how often idle ones go.
+const (
+	maxBuckets = 4096
+	sweepEvery = time.Minute
+	overflow   = "\x00overflow"
+)
 
 // take spends one token of key's bucket; when there is none, how long until there is.
 func (l *mintLimiter) take(key string, now time.Time, burst, perSecond int) (time.Duration, bool) {
@@ -308,7 +347,8 @@ func (l *mintLimiter) take(key string, now time.Time, burst, perSecond int) (tim
 		b.tokens = min(float64(burst), b.tokens+now.Sub(b.at).Seconds()*float64(perSecond))
 		b.at = now
 	}
-	if len(l.buckets) >= maxBuckets {
+	if now.Sub(l.swept) >= sweepEvery {
+		l.swept = now
 		for k, b := range l.buckets {
 			if refill(b); b.tokens >= float64(burst) {
 				delete(l.buckets, k)
@@ -316,6 +356,9 @@ func (l *mintLimiter) take(key string, now time.Time, burst, perSecond int) (tim
 		}
 	}
 	b := l.buckets[key]
+	if b == nil && len(l.buckets) >= maxBuckets {
+		key, b = overflow, l.buckets[overflow]
+	}
 	if b == nil {
 		b = &bucket{tokens: float64(burst), at: now}
 		l.buckets[key] = b

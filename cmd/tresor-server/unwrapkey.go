@@ -31,8 +31,8 @@ type unwrapKeyArgs struct {
 // unwrapKeyCommands are its subcommands.
 var unwrapKeyCommands = []string{"import", "list", "delete", "delete-version"}
 
-// unwrapKey runs a sealed key's command next to the service, on its store (spec 039): the key and its password
-// never pass through a DuckDB, nor the network. Every change is compare-and-set; on SQLite with the service
+// unwrapKey runs a sealed key's command next to the service, on its store (spec 039): the key and its password are
+// read from local files and never pass through a DuckDB; the key reaches the store sealed. Every change is compare-and-set; on SQLite with the service
 // stopped. What it changes is audited on stdout, the operating system's user named; never a key or a password.
 func unwrapKey(configPath string, a unwrapKeyArgs, log *slog.Logger) error {
 	cfg, _, err := config.Load(configPath)
@@ -82,16 +82,21 @@ func readPassword(path string) ([]byte, error) {
 	return bytes.TrimSuffix(data, []byte("\r")), nil
 }
 
-// runUnwrapKey is a sealed key's command on an open store: list on out, every change audited as by who.
+// runUnwrapKey is a sealed key's command on an open store: list on out, every change - and every refusal, by its
+// reason (invalid_key, exists, not_a_key, not_found, no_version, in_use, last_version, error) - audited as by who.
 func runUnwrapKey(ctx context.Context, st state.Store, a unwrapKeyArgs, out io.Writer, aud *audit.Auditor,
 	log *slog.Logger, who string, now time.Time) error {
 	event := audit.Event{Principal: who, Entry: "unwrap_key", Name: a.name, RequestID: "cli", Outcome: "ok"}
-	emit := func(kind string, err error) {
+	emit := func(kind, reason string) {
 		event.Kind = kind
-		if err != nil {
-			event.Outcome, event.Reason, event.Detail = "invalid", "refused", ""
+		if reason != "" {
+			event.Outcome, event.Reason, event.Detail = "invalid", reason, ""
 		}
 		aud.Emit(ctx, event)
+	}
+	refused := func(kind, reason string, err error) error {
+		emit(kind, reason)
+		return err
 	}
 	if a.sub != "list" && a.name == "" {
 		return errors.New("-name is required")
@@ -129,29 +134,32 @@ func runUnwrapKey(ctx context.Context, st state.Store, a unwrapKeyArgs, out io.W
 		defer clear(password)
 		k, err := unwrap.Import(cert, container, password)
 		if err != nil {
-			emit(audit.KindWrite, err)
-			return err
+			return refused(audit.KindWrite, "invalid_key", err)
 		}
 		event.Thumbprint = k.Thumbprint
 		version, created, err := unwrap.Add(ctx, st, a.name, k, who, now)
-		if err != nil {
-			emit(audit.KindWrite, err)
-			return err
+		switch {
+		case errors.Is(err, unwrap.ErrExists):
+			return refused(audit.KindWrite, "exists", err)
+		case errors.Is(err, unwrap.ErrNotAKey):
+			return refused(audit.KindWrite, "not_a_key", err)
+		case err != nil:
+			return refused(audit.KindWrite, "error", err)
 		}
 		event.Detail = "version " + strconv.Itoa(version) + " added"
 		if created {
 			event.Detail = "created"
 		}
-		emit(audit.KindWrite, nil)
+		emit(audit.KindWrite, "")
 		log.Info("a sealed key imported", "key", a.name, "version", version, "thumbprint", k.Thumbprint, "bits", k.Bits)
 		return nil
 	case "delete", "delete-version":
 		_, versions, err := unwrap.Read(ctx, st, a.name)
 		if errors.Is(err, state.ErrNotFound) {
-			return fmt.Errorf("no sealed key %q", a.name)
+			return refused(audit.KindDelete, "not_found", fmt.Errorf("no sealed key %q", a.name))
 		}
 		if err != nil && !(a.force && a.sub == "delete") {
-			return err
+			return refused(audit.KindDelete, "error", err)
 		}
 		var cert []byte
 		if a.sub == "delete-version" {
@@ -161,16 +169,18 @@ func runUnwrapKey(ctx context.Context, st state.Store, a unwrapKeyArgs, out io.W
 				}
 			}
 			if cert == nil {
-				return fmt.Errorf("the sealed key %q has no version %d", a.name, a.version)
+				return refused(audit.KindDelete, "no_version", fmt.Errorf("the sealed key %q has no version %d", a.name, a.version))
 			}
 		}
 		if !a.force {
 			refs, err := unwrap.References(ctx, st)
 			if err != nil {
-				return fmt.Errorf("the secrets that use the key could not all be read (-force deletes it anyway): %w", err)
+				return refused(audit.KindDelete, "in_use", fmt.Errorf("the secrets that use the key could not all be read "+
+					"(-force deletes it anyway): %w", err))
 			}
 			if users := unwrap.SecretsOf(refs[a.name], cert); len(users) > 0 {
-				return fmt.Errorf("the key is used by %s (-force deletes it anyway)", strings.Join(users, ", "))
+				return refused(audit.KindDelete, "in_use", fmt.Errorf("the key is used by %s (-force deletes it anyway)",
+					strings.Join(users, ", ")))
 			}
 		}
 		if a.sub == "delete-version" {
@@ -179,11 +189,24 @@ func runUnwrapKey(ctx context.Context, st state.Store, a unwrapKeyArgs, out io.W
 		} else {
 			err = unwrap.Delete(ctx, st, a.name)
 		}
-		if err != nil {
-			emit(audit.KindDelete, err)
-			return err
+		switch {
+		case errors.Is(err, unwrap.ErrLastVersion):
+			return refused(audit.KindDelete, "last_version", err)
+		case errors.Is(err, state.ErrNotFound):
+			return refused(audit.KindDelete, "not_found", err)
+		case err != nil:
+			return refused(audit.KindDelete, "error", err)
 		}
-		emit(audit.KindDelete, nil)
+		// the in-use check is best-effort: an administrator's write may have named it meanwhile - said, not undone
+		if !a.force {
+			if refs, err := unwrap.References(ctx, st); err == nil {
+				if users := unwrap.SecretsOf(refs[a.name], cert); len(users) > 0 {
+					log.Warn("a sealed key deleted while a secret was written to use it", "key", a.name, "secrets", strings.Join(users, ", "))
+					event.Detail = strings.TrimSpace(event.Detail + " (meanwhile used by " + strings.Join(users, ", ") + ")")
+				}
+			}
+		}
+		emit(audit.KindDelete, "")
 		log.Info("a sealed key deleted", "key", a.name, "version", a.version, "forced", a.force)
 		return nil
 	}

@@ -10,8 +10,10 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/hugr-lab/tresor-server/internal/audit"
 	"github.com/hugr-lab/tresor-server/internal/unwrap"
@@ -126,6 +128,18 @@ func TestMintUnwrap(t *testing.T) {
 			t.Fatalf("%s of a sealed key: %d", probe[0], r.status)
 		}
 	}
+	for _, probe := range [][3]string{{"GET", "/v1/secrets/backup/grants", ""},
+		{"PUT", "/v1/secrets/backup/grants/a", `{"principal":"role:analysts","verbs":["use"]}`},
+		{"DELETE", "/v1/secrets/backup/grants/a", ""}} {
+		if r := f.do(probe[0], probe[1], f.admin, probe[2]); r.status != 404 {
+			t.Fatalf("%s %s on a sealed key: %d %s", probe[0], probe[1], r.status, r.body)
+		}
+	}
+	withConsole(f)
+	if r := f.do("PATCH", "/admin/v1/secrets/backup/params", f.admin, `{"set":{},"keep":["versions","next_version"]}`,
+		"If-Match", `"2"`); r.status != 404 {
+		t.Fatalf("the console's params on a sealed key: %d %s", r.status, r.body)
+	}
 	if r := f.do("PUT", "/v1/secrets/backup", f.admin, s3Secret); r.status != 422 || !strings.Contains(string(r.body), "unwrap-key import") {
 		t.Fatalf("a secret over a sealed key: %d %s", r.status, r.body)
 	}
@@ -144,6 +158,8 @@ func TestMintUnwrap(t *testing.T) {
 		"thumbprints reordered": backupSecret("mint+unwrap://key/backup", both, []string{k3072.Thumbprint, k2048.Thumbprint}),
 		"no certificate":        `{"type":"mssql_backup_key","params":{"unwrap":"mint+unwrap://key/backup"}}`,
 		"the client's marker":   `{"type":"mssql_backup_key","params":{"unwrap":"computed"}}`,
+		"the marker, typed":     `{"type":"mssql_backup_key","params":{"unwrap":{"type":"VARCHAR","value":"computed"}}}`,
+		"nested in a list":      `{"type":"mssql_backup_key","params":{"keys":{"type":"VARCHAR[]","value":["mint+unwrap://key/backup"]},"certificate":"` + b64(k2048) + `"}}`,
 		"a key's name":          `{"type":"mssql_backup_key","params":{"unwrap":"mint+unwrap://key/lake","certificate":"` + b64(k2048) + `"}}`,
 	} {
 		if r := f.do("PUT", "/v1/secrets/restore", f.admin, body); r.status != 422 || r.problemType(t) != "invalid_secret" {
@@ -290,17 +306,35 @@ func TestMintRateLimit(t *testing.T) {
 	if find(events(t, buf), audit.KindMint, "rate_limited", "restore") == nil {
 		t.Fatal("a rate-limited mint's event")
 	}
-	// a server for alice: another caller's bucket (the grant's user and the actor)
+	// the key version's own bucket is spent too (two mints of it): a fresh limiter for the server's part
+	if _, ok := f.srv.mintLimit.buckets["key\x00backup\x001"]; !ok {
+		t.Fatal("no bucket for the key's version")
+	}
+	f.srv.mintLimit = mintLimiter{}
+	f.srv.cfg.Mint.Burst = 3
+	// a server for several users: one bucket, the server's - K users are not K bursts
 	node := f.idp.Service(t, "duckdb-secrets", "node", "nodes")
 	f.do("PUT", "/v1/secrets/restore/grants/n", f.admin, `{"principal":"role:nodes","verbs":["use"]}`)
 	g, _ := f.grantFor(node, f.alice)
-	if r := f.do("POST", "/v1/secrets/restore/mint", node, mintBodyOf("unwrap", v.input(t), ""), "Delegation", g); r.status != 200 {
-		t.Fatalf("under a grant: %d %s", r.status, r.body)
+	g2, _ := f.grantFor(node, f.carol)
+	for i, grant := range []string{g, g2} {
+		if r := f.do("POST", "/v1/secrets/restore/mint", node, mintBodyOf("unwrap", v.input(t), ""), "Delegation", grant); r.status != 200 {
+			t.Fatalf("under grant %d: %d %s", i, r.status, r.body)
+		}
+	}
+	var keys []string
+	for k := range f.srv.mintLimit.buckets {
+		keys = append(keys, strings.ReplaceAll(k, "\x00", " "))
+	}
+	slices.Sort(keys)
+	if len(keys) != 2 || keys[0] != "actor:"+f.idp.URL+"|client:node restore" || keys[1] != "key backup 1" {
+		t.Fatalf("the buckets: %q", keys)
 	}
 	e := find(events(t, buf), audit.KindMint, "ok", "restore")
 	for _, ev := range events(t, buf) {
 		if ev.Kind == audit.KindMint && ev.Actor != "" {
 			e = &ev
+			break
 		}
 	}
 	if e == nil || e.Actor != "client:node" || e.Principal != "subject:"+f.idp.URL+"|alice-id" {
@@ -310,6 +344,26 @@ func TestMintRateLimit(t *testing.T) {
 	f.do("DELETE", "/v1/secrets/restore/grants/n", f.admin, "")
 	if r := f.do("POST", "/v1/secrets/restore/mint", node, mintBodyOf("unwrap", v.input(t), ""), "Delegation", g); r.status != 404 && r.status != 403 {
 		t.Fatalf("revoked: %d %s", r.status, r.body)
+	}
+}
+
+// the limiter is bounded: idle buckets swept once a minute, past the cap a new key shares the overflow bucket
+func TestMintLimiterBounded(t *testing.T) {
+	var l mintLimiter
+	now := time.Now()
+	for i := range maxBuckets + 10 {
+		if _, ok := l.take(strconv.Itoa(i), now, 2, 1); !ok && i < maxBuckets {
+			t.Fatalf("key %d refused", i)
+		}
+	}
+	if len(l.buckets) != maxBuckets+1 { // and the overflow's
+		t.Fatalf("%d buckets", len(l.buckets))
+	}
+	if _, ok := l.take("another", now, 2, 1); ok {
+		t.Fatal("the overflow bucket was spent: another new key must wait")
+	}
+	if _, ok := l.take("another", now.Add(sweepEvery+time.Second), 2, 1); !ok || len(l.buckets) != 1 {
+		t.Fatalf("after the sweep: %d buckets", len(l.buckets))
 	}
 }
 
@@ -416,5 +470,29 @@ func TestAdminUnwrapKeys(t *testing.T) {
 		if strings.Contains(buf.String(), secret) || strings.Contains(f.logs.String(), secret) {
 			t.Fatal("a password or a key reached the audit or the log")
 		}
+	}
+}
+
+// what needs an operator is 500 service_error, never the caller's 422: a key deleted by force under a secret, a
+// version of one of the secret's certificates gone
+func TestMintServiceErrors(t *testing.T) {
+	f := newFixture(t, "")
+	k2048, k3072 := sealedKey(t, f, "backup", "2048"), sealedKey(t, f, "backup", "3072")
+	f.do("PUT", "/v1/secrets/restore", f.admin, backupSecret("mint+unwrap://key/backup", []string{b64(k2048), b64(k3072)}, nil))
+	f.do("PUT", "/v1/secrets/restore/grants/a", f.admin, `{"principal":"role:analysts","verbs":["use"]}`)
+	v := mintVectors(t)["rsa3072_aes_256"]
+	if err := unwrap.DeleteVersion(context.Background(), f.srv.store, "backup", 2, f.srv.now()); err != nil {
+		t.Fatal(err)
+	}
+	r := f.do("POST", "/v1/secrets/restore/mint", f.alice, mintBodyOf("unwrap", v.input(t), k3072.Thumbprint))
+	if r.status != 500 || r.problemType(t) != "service_error" {
+		t.Fatalf("the secret's certificate, its version gone: %d %s", r.status, r.body)
+	}
+	if err := unwrap.Delete(context.Background(), f.srv.store, "backup"); err != nil {
+		t.Fatal(err)
+	}
+	r = f.do("POST", "/v1/secrets/restore/mint", f.alice, mintBodyOf("unwrap", v.input(t), k3072.Thumbprint))
+	if r.status != 500 || r.problemType(t) != "service_error" {
+		t.Fatalf("the key gone: %d %s", r.status, r.body)
 	}
 }

@@ -46,8 +46,13 @@ tresor-server unwrap-key delete -config server.yaml -name backup-2026
   already there is refused. `delete-version` removes one (never the last: `delete` the key), `delete` the key -
   each refused while a secret's certificates still name it, unless `-force`.
 - It runs next to the service, on its store (every change compare-and-set); on SQLite with the service stopped. Each
-  change is audited on stdout (kind `write` or `delete`, entry `unwrap_key`, `principal` `host:<the OS user>`, the
-  thumbprint) - never a key or a password.
+  change, and each refusal with its reason (`invalid_key`, `exists`, `not_a_key`, `not_found`, `no_version`,
+  `in_use`, `last_version`), is audited on stdout (kind `write` or `delete`, entry `unwrap_key`, `principal`
+  `host:<the OS user>`, the thumbprint) - never a key or a password.
+- The in-use refusal is **best-effort**: an administrator writing a secret that names the key while it is deleted
+  is not held off. The delete then says so - a warning in the log and `(meanwhile used by …)` in its audit - and
+  `tresor-server refs` (or the console's references check) lists every secret whose `mint+unwrap://` no longer
+  serves: no such key, or a certificate no version holds.
 
 ### In the console
 
@@ -65,6 +70,12 @@ console's API is `/admin/v1/unwrap-keys` (administrators only, as the rest of `/
 
 The files go from the administrator's browser to the service over TLS, once; the service keeps only the normalised
 key, sealed - never the file as sent, never the password - and the console clears them when the request ends.
+
+:::warning
+The import's request body holds the key's file and its password. A proxy, an ingress or a WAF that terminates TLS
+in front of the service and **logs request bodies** would capture both: exclude `POST /admin/v1/unwrap-keys` from
+body logging there, or import on the host with `tresor-server unwrap-key import`.
+:::
 
 ## The secret: `mssql_backup_key`
 
@@ -100,9 +111,11 @@ GRANT … -- use, to the narrow role that restores backups
 1. **Who.** The caller holds `use` on the secret, as for a read - under a delegation grant, the server's own grants
    (both identities audited). A secret it cannot see is `404`; one it sees with no `use` `403 no_verb` (under a
    grant `actor_not_allowed`); a param that is not in `operations` `404`.
-2. **Rate.** A token bucket per caller (under a grant, the user and the server) and secret: [`mint.burst`,
-   `mint.per_second`](configuration.md#mint-public_params) (64 and 8/s by default: a striped backup's files at
-   once). Past it: `429 rate_limited` with `Retry-After`.
+2. **Rate.** A token bucket per caller and secret - under a delegation grant **the server's**, which all the users
+   it acts for share (K users are not K bursts) - and one per key version, every caller's mints together: each
+   [`mint.burst`, `mint.per_second`](configuration.md#mint-public_params) (64 and 8/s by default: a striped
+   backup's files at once). Past either: `429 rate_limited` with `Retry-After`. The buckets are in each replica's
+   memory: the limits are **per replica**.
 3. **The version.** `context.thumbprint` (any case) chooses the key's version, among the secret's certificates;
    with no thumbprint, a secret of one certificate uses it - with several, the input is refused (versions are never
    tried in turn: a bad input costs one decryption).
@@ -113,7 +126,8 @@ GRANT … -- use, to the narrow role that restores backups
    PKCS#1 v1.5.**
 5. **One error.** Whatever does not compute - base64, the size, an unknown thumbprint, the decryption, the blob's
    shape - is the same `422 invalid_input` with one fixed detail; the step is in the service's log only, never a
-   byte. A key that does not open is `500 service_error` (an operator's to look at).
+   byte. A key that does not open, a key gone, or the thumbprint of one of the secret's own certificates whose
+   version was deleted is `500 service_error` (an operator's to look at).
 6. **The answer.** `200 {"value": "<base64 PLAINTEXTKEYBLOB>", "cache_ttl": 300}` - `Cache-Control: no-store`.
    tresor keeps the value in memory for at most [`mint.cache_ttl`](configuration.md#mint-public_params) (5 minutes
    by default; `0`: none), for the same caller, secret version, input and context; a revoked grant takes effect

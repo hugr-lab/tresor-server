@@ -940,6 +940,10 @@ func (s *Server) listGrants(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if isUnwrapKey(sec) { // granted to no one (spec 039); a service login's grants give its use (spec 023)
+		problem(w, http.StatusNotFound, "not_found", fmt.Sprintf("no secret %q", sec.Name))
+		return
+	}
 	if !slices.Contains(verbs, "grant") {
 		s.refuse(w, callerOf(r), "grant")
 		return

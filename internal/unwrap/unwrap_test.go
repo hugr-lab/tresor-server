@@ -351,6 +351,16 @@ func TestRecord(t *testing.T) {
 	if err := DeleteVersion(ctx, st, "backup", 2, now); !errors.Is(err, ErrLastVersion) {
 		t.Fatalf("the last version: %v", err)
 	}
+	// a version's number is never given again: the next is 3, though 1 is gone
+	if v, _, err := Add(ctx, st, "backup", k2048, "host:ops", now); err != nil || v != 3 {
+		t.Fatalf("after a delete: version %d, %v", v, err)
+	}
+	if err := DeleteVersion(ctx, st, "backup", 3, now); err != nil {
+		t.Fatal(err)
+	}
+	if v, _, err := Add(ctx, st, "backup", k4096, "host:ops", now); err != nil || v != 4 {
+		t.Fatalf("after the newest's delete: version %d, %v", v, err)
+	}
 	if err := Delete(ctx, st, "lake"); !errors.Is(err, state.ErrNotFound) {
 		t.Fatalf("a secret is no sealed key: %v", err)
 	}

@@ -15,7 +15,9 @@ import (
 
 	"github.com/hugr-lab/tresor-server/internal/audit"
 	"github.com/hugr-lab/tresor-server/internal/config"
+	"github.com/hugr-lab/tresor-server/internal/material"
 	"github.com/hugr-lab/tresor-server/internal/state"
+	"github.com/hugr-lab/tresor-server/internal/state/memory"
 	"github.com/hugr-lab/tresor-server/internal/unwrap"
 )
 
@@ -144,9 +146,10 @@ func TestUnwrapKeyCommands(t *testing.T) {
 		if e.Principal != "host:ops" || e.Entry != "unwrap_key" || e.Name != "backup" && e.Name != "restore" {
 			t.Fatalf("an event: %s", line)
 		}
-		kinds = append(kinds, e.Kind+" "+e.Outcome+" "+e.Detail)
+		kinds = append(kinds, e.Kind+" "+e.Outcome+" "+e.Reason+e.Detail)
 	}
-	want := "write invalid ,write invalid ,write ok created,write ok version 2 added,write invalid ,delete ok version 2 deleted,delete ok "
+	want := "write invalid invalid_key,write invalid invalid_key,write ok created,write ok version 2 added,write invalid exists," +
+		"delete invalid in_use,delete ok version 2 deleted,delete invalid in_use,delete invalid not_found,delete ok "
 	if strings.Join(kinds, ",") != want {
 		t.Fatalf("the audit: %q", strings.Join(kinds, ","))
 	}
@@ -169,5 +172,49 @@ func TestUnwrapKeyCommands(t *testing.T) {
 	defer st.Close()
 	if records, err := unwrap.List(ctx, st); err != nil || len(records) != 1 || records[0].Name != "again" || records[0].Owner == "" {
 		t.Fatalf("stored: %+v %v", records, err)
+	}
+}
+
+// the references check names the secrets whose mint+unwrap:// would not serve: no such key, a certificate no
+// version holds, a KMS this version does not serve - never one that serves
+func TestRefsDanglingUnwrap(t *testing.T) {
+	ctx := context.Background()
+	st := memory.New()
+	file := func(name string) string { return filepath.Join(syntheticKeys, name) }
+	cert, _ := os.ReadFile(file("rsa2048.cer"))
+	other, _ := os.ReadFile(file("rsa3072.cer"))
+	pem, _ := os.ReadFile(file("rsa2048.key.pem"))
+	k, err := unwrap.Import(cert, pem, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := unwrap.Add(ctx, st, "backup", k, "host:ops", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	secret := func(name, ref string, der []byte) {
+		if _, err := st.Update(ctx, name, func(*state.Secret) (*state.Secret, error) {
+			return &state.Secret{Name: name, Type: "mssql_backup_key", Version: 1, Params: map[string]json.RawMessage{
+				"unwrap": json.RawMessage(`"` + ref + `"`), "certificate": json.RawMessage(`"` + base64.StdEncoding.EncodeToString(der) + `"`)}}, nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	secret("serves", "mint+unwrap://key/backup", cert)
+	secret("gone", "mint+unwrap://key/nope", cert)
+	secret("stale", "mint+unwrap://key/backup", other)
+	secret("kms", "mint+unwrap://azkv/v/k", cert)
+	var out bytes.Buffer
+	n, _, err := checkRefs(ctx, st, material.New(), false, &out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"secret\tgone\tunwrap\tno sealed key", "secret\tstale\tunwrap\tthe certificate C87512",
+		"secret\tkms\tunwrap\tthe reference names a key in a KMS"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("no %q in:\n%s", want, out.String())
+		}
+	}
+	if n != 3 || strings.Contains(out.String(), "serves") {
+		t.Fatalf("%d findings:\n%s", n, out.String())
 	}
 }

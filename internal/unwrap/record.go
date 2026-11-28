@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -17,6 +18,23 @@ import (
 // ParamVersions is the record's one param: its versions, sealed and redacted - every certificate's key the name
 // holds (a rotation adds one; the old backups still need the old).
 const ParamVersions = "versions"
+
+// ParamNextVersion is the number the next version gets: monotonic, never one a deleted version had.
+const ParamNextVersion = "next_version"
+
+// NextVersion is a record's next version number: its own, at least one past every version it holds.
+func NextVersion(params map[string]json.RawMessage, versions []Version) int {
+	next := 1
+	if text, ok := textOf(params[ParamNextVersion]); ok {
+		if n, err := strconv.Atoi(text); err == nil {
+			next = n
+		}
+	}
+	for _, v := range versions {
+		next = max(next, v.Version+1)
+	}
+	return next
+}
 
 // Version is one certificate and its key, in a record.
 type Version struct {
@@ -53,8 +71,8 @@ func Versions(params map[string]json.RawMessage) ([]Version, error) {
 	return out, nil
 }
 
-// encodeVersions is the record's params for versions.
-func encodeVersions(versions []Version) (map[string]json.RawMessage, error) {
+// encodeVersions is the record's params: its versions, and the next version's number.
+func encodeVersions(versions []Version, next int) (map[string]json.RawMessage, error) {
 	data, err := json.Marshal(versions)
 	if err != nil {
 		return nil, errors.New("the sealed key's versions could not be written")
@@ -64,7 +82,8 @@ func encodeVersions(versions []Version) (map[string]json.RawMessage, error) {
 	if err != nil {
 		return nil, errors.New("the sealed key's versions could not be written")
 	}
-	return map[string]json.RawMessage{ParamVersions: raw}, nil
+	nextRaw, _ := json.Marshal(strconv.Itoa(next))
+	return map[string]json.RawMessage{ParamVersions: raw, ParamNextVersion: nextRaw}, nil
 }
 
 // Open is a version's key, checked again to be its certificate's (one that does not open is an error, never an

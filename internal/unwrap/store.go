@@ -82,14 +82,14 @@ func Add(ctx context.Context, st state.Store, name string, k *Key, owner string,
 				if bytes.Equal(v.Certificate, k.Certificate) {
 					return nil, fmt.Errorf("%w (version %d)", ErrExists, v.Version)
 				}
-				version = max(version, v.Version+1)
 			}
+			version = NextVersion(current.Params, versions)
 			next = state.Clone(current)
 			next.Version++
 		}
 		versions = append(versions, Version{Version: version, Certificate: k.Certificate, Thumbprint: k.Thumbprint,
 			Bits: k.Bits, PrivateKey: pkcs8, CreatedAt: now.UTC()})
-		params, err := encodeVersions(versions)
+		params, err := encodeVersions(versions, version+1)
 		if err != nil {
 			return nil, err
 		}
@@ -171,7 +171,7 @@ func DeleteVersion(ctx context.Context, st state.Store, name string, version int
 		if len(kept) == 0 {
 			return nil, ErrLastVersion
 		}
-		params, err := encodeVersions(kept)
+		params, err := encodeVersions(kept, NextVersion(current.Params, versions))
 		if err != nil {
 			return nil, err
 		}

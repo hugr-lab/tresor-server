@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/hugr-lab/tresor-server/internal/keys"
 	"github.com/hugr-lab/tresor-server/internal/state"
 	"github.com/hugr-lab/tresor-server/internal/unwrap"
 )
@@ -156,7 +157,8 @@ func (s *Server) adminDeleteUnwrapKey(w http.ResponseWriter, r *http.Request) {
 		problem(w, http.StatusNotFound, "not_found", "no sealed key "+strconv.Quote(name))
 		return
 	}
-	if err != nil && !(force && version == 0 && errors.Is(err, unwrap.ErrRecord)) { // one that does not read: deleted by force
+	// one that does not read or open: deleted by force
+	if err != nil && !(force && version == 0 && (errors.Is(err, unwrap.ErrRecord) || errors.Is(err, keys.ErrSealed))) {
 		s.unavailable(w, "read", name, err)
 		return
 	}
@@ -202,6 +204,16 @@ func (s *Server) adminDeleteUnwrapKey(w http.ResponseWriter, r *http.Request) {
 		s.unavailable(w, "written", name, err)
 	default:
 		s.log.Info("a sealed key deleted", "key", name, "version", version, "forced", force)
+		// the in-use check is best-effort: an administrator's write may have named it meanwhile - said, not undone
+		if !force {
+			if refs, err := unwrap.References(r.Context(), s.store); err == nil {
+				if users := unwrap.SecretsOf(refs[name], cert); len(users) > 0 {
+					s.log.Warn("a sealed key deleted while a secret was written to use it", "key", name, "version", version,
+						"secrets", strings.Join(users, ", "))
+					o.event.Detail = strings.TrimSpace(o.event.Detail + " (meanwhile used by " + strings.Join(users, ", ") + ")")
+				}
+			}
+		}
 		w.WriteHeader(http.StatusNoContent)
 	}
 }
