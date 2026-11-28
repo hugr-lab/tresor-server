@@ -15,6 +15,10 @@
 # Environment: AZURE_SUBSCRIPTION (default: the az CLI's), TRESOR_LIVE_RG (tresor-server-unwrap),
 # TRESOR_LIVE_LOCATION (northeurope), TRESOR_LIVE_VAULT (tresor-unwrap-<8 hex of the subscription>),
 # TRESOR_MINT_DATA (~/projects/hugr-lab/tresor/test/data/mint: tresor's test keys, PEM, and vectors.json).
+#
+# The group is tagged tresor-live=akv-unwrap and tresor-vault=<vault> by up; down deletes only a group so tagged,
+# and purges only the vault its tag names. The run uses the signed-in user as the service, with Key Vault Crypto
+# Officer: it does not verify the service's minimal role (keys/read, keys/unwrap/action, keys/decrypt/action).
 set -euo pipefail
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 rg="${TRESOR_LIVE_RG:-tresor-server-unwrap}"
@@ -34,10 +38,21 @@ need_data() {
 	done
 }
 
+tag=akv-unwrap
+
+# own_group: the group exists and is this script's (its tag); else nothing is touched
+own_group() {
+	[ "$(az group show -n "$rg" --query 'tags."tresor-live"' -o tsv 2>/dev/null)" = "$tag" ]
+}
+
 up() {
 	need_data
+	if az group show -n "$rg" -o none 2>/dev/null && ! own_group; then
+		echo "akv_unwrap_live: $rg exists and is not this script's (no tag tresor-live=$tag): not touched" >&2
+		exit 1
+	fi
 	echo "akv_unwrap_live: resource group $rg in $location"
-	az group create -n "$rg" -l "$location" -o none
+	az group create -n "$rg" -l "$location" --tags "tresor-live=$tag" "tresor-vault=$vault" -o none
 	if ! az keyvault show -n "$vault" -g "$rg" -o none 2>/dev/null; then
 		if az keyvault show-deleted -n "$vault" -o none 2>/dev/null; then
 			echo "akv_unwrap_live: key vault $vault was deleted, not purged: recovering it"
@@ -104,9 +119,19 @@ check() {
 }
 
 down() {
+	if ! own_group; then
+		echo "akv_unwrap_live: $rg is not this script's (no tag tresor-live=$tag) or does not exist: not deleted" >&2
+		exit 1
+	fi
+	tagged="$(az group show -n "$rg" --query 'tags."tresor-vault"' -o tsv)"
 	echo "akv_unwrap_live: deleting $rg"
 	az group delete -n "$rg" --yes -o none
-	az keyvault purge -n "$vault" -l "$location" -o none 2>/dev/null || true
+	# only the vault the group's tag names, and only when it is the one this script derives
+	if [ -n "$tagged" ] && [ "$tagged" = "$vault" ]; then
+		az keyvault purge -n "$vault" -l "$location" -o none 2>/dev/null || true
+	else
+		echo "akv_unwrap_live: the group named vault '$tagged', this script '$vault': not purged" >&2
+	fi
 }
 
 case "${1:-}" in

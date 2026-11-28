@@ -48,8 +48,9 @@ azure: {identity: managed}
   are read. Otherwise an administrator could make the service read any secret its identity can reach.
 - Vault and secret names are compared without case, as Key Vault has them.
 - The service's identity needs *Key Vault Secrets User* on each vault, or on the secrets it may read.
-- The same allowlist admits the keys an [unwrap](backup-keys.md#in-azure-key-vault) may use,
-  `mint+unwrap://azkv/<vault>/<key>` (the prefixes applied to the key's name); those need *Key Vault Crypto User*.
+- An entry's `keys` (prefixes of keys' names) admits the keys an [unwrap](backup-keys.md#in-azure-key-vault) may
+  use, `mint+unwrap://azkv/<vault>/<key>`; an entry without `keys` admits none. The service's own keys (its KEK,
+  its signing keys) never.
 
 ## Kubernetes Secrets
 
@@ -129,7 +130,8 @@ material:
 
 - **The name** is the references' scheme: a lower-case letter, then letters and digits with single dashes
   between, 16 at most.
-  - The kinds' names are reserved: `azkv`, `k8s`, `vault`, `aws`, `gcp`. So every reference written before
+  - The kinds' names are reserved: `azkv`, `k8s`, `vault`, `aws`, `gcp` - and `key` (a sealed key's,
+    `mint+unwrap://key/`). So every reference written before
     keeps its meaning.
 - **The kinds**: `vault`, `azkv`, `aws` and `gcp`. `k8s` reads this cluster only: another would need a
   kubeconfig's credentials.

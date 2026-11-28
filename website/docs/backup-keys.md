@@ -95,16 +95,35 @@ CREATE PERSISTENT SECRET restore_sales IN corp (
 - **The reference** is `mint+unwrap://azkv/<vault>/<key>` - the key **with no version**: the secret's
   certificates choose the versions that serve it. A reference with a version (`…/<key>/<32 hex>`) is refused at the
   write ("a key, all its versions: no version in the reference").
-- **Where it may point**: the vault and the key name are checked against the same source as
-  [`ref+azkv://`](references.md#key-vault-the-allowlist) - `material.azkv.allow` (the vaults, and the name
-  prefixes, applied to the key's name), the same `azure.identity`. A [named source](references.md#named-sources)
-  of kind `azkv` serves `mint+unwrap://<its name>/<vault>/<key>` with its own credential. Outside the allowlist:
-  refused at the write, and never called at a mint.
+- **Where it may point**: the vault and the key are checked against the same source as
+  [`ref+azkv://`](references.md#key-vault-the-allowlist) - `material.azkv.allow`, the same `azure.identity` - but
+  against a list of their own: an entry's **`keys`**, the prefixes of the keys an unwrap may use. An entry without
+  `keys` admits **no** key: reading a vault's secrets never implies decrypting with its keys.
+
+  ```yaml
+  material:
+    azkv:
+      allow:
+        - vault: corp-vault
+          prefixes: [lake-]        # ref+azkv:// secrets
+          keys: [sql-backup]       # mint+unwrap://azkv/ keys
+  ```
+
+  A [named source](references.md#named-sources) of kind `azkv` serves `mint+unwrap://<its name>/<vault>/<key>`
+  with its own credential, its `allow[].keys` the same. Outside the allowlist: refused at the write, and never
+  called at a mint.
+- **Never the service's own key**: a reference to its KEK (`keys.key`, and every `keys.previous`) or to a key it
+  signs its client assertions with (`client_auth: keyvault`) is refused at the write and at every use, whatever
+  the allowlist says - any version of it. Keep the backup keys apart from the service's anyway: another vault, or
+  at least other names.
 - **The versions.** The service lists the key's versions and reads each enabled one's public key (an RSA or
   RSA-HSM key allowed `unwrapKey` or `decrypt`); a version serves the secret only when its public key is one of the
-  secret's certificates' - never "the latest". The list is kept for 5 minutes, and read again at once when a
-  certificate has no version in it (a version imported since).
-- **At the write**, the vault is read: every certificate must be an enabled version's public key, or the write is
+  secret's certificates' - never "the latest" - and only within its dates (not before, expires: checked at each
+  use). The list is kept for 5 minutes; a certificate with no version in it reads it again (a version imported
+  since) - at most once every 30 seconds per key, whatever the mints, one read at a time; a read that failed is
+  answered so for 5 seconds.
+- **At the write**, the vault is read now (the console's edit reads it once, before its compare-and-set): every
+  certificate must be an enabled version's public key, within its dates, or the write is
   `422 invalid_secret` naming the certificate by its thumbprint. A vault that does not answer is `503
   service_unavailable` - the write fails closed; one that refuses the service is `422`, naming the vault's status.
 
@@ -127,27 +146,43 @@ az keyvault certificate import --vault-name corp-vault -n sql-backup -f backup.p
   that key, its versions the certificate's versions. Import it with a policy whose key is not exportable
   (`exportable: false`); the certificate's secret (the PFX) is then not readable either.
 - The `.pem` is the key in the clear for as long as it is on disk: make it on a trusted host, import it, delete it.
-- **The service's identity** needs the role **Key Vault Crypto User**, on the key (or the vault) - its data actions
-  `Microsoft.KeyVault/vaults/keys/read` (list the versions, read their public keys) and
-  `Microsoft.KeyVault/vaults/keys/unwrap/action` (and `…/keys/decrypt/action`, for a version allowed `decrypt`
-  only). A custom role with exactly these is enough. It needs no access to secrets or certificates.
+- **The service's identity** needs, on the key (or the vault), the data actions
+  `Microsoft.KeyVault/vaults/keys/read` (list the versions, read their public keys),
+  `Microsoft.KeyVault/vaults/keys/unwrap/action` and `Microsoft.KeyVault/vaults/keys/decrypt/action` (for a
+  version allowed `decrypt` only). The built-in **Key Vault Crypto User** has them - and more: encrypt, wrap,
+  sign, verify. A **custom role** with exactly these three is the narrow one:
+
+  ```sh
+  az role definition create --role-definition '{"Name": "tresor unwrap", "Actions": [],
+    "DataActions": ["Microsoft.KeyVault/vaults/keys/read", "Microsoft.KeyVault/vaults/keys/unwrap/action",
+                    "Microsoft.KeyVault/vaults/keys/decrypt/action"],
+    "AssignableScopes": ["/subscriptions/<subscription>"]}'
+  ```
+
+  It needs no access to secrets or certificates.
 - **No rotation policy** on such a key: Key Vault's rotation makes new key material no certificate holds - a
   version that would serve no secret. Rotation is SQL Server's: [below](#rotation).
 
 ### The mint's answers
 
-As a sealed key's, with the vault's own: the certificate is chosen by the thumbprint before the vault is called (an
-unknown thumbprint, no thumbprint for several certificates, a wrong size are refused at once); then one `unwrapKey`
-of that version, whose answer is checked as a `PLAINTEXTKEYBLOB` exactly as a sealed key's.
+As a sealed key's, with the vault's own: the certificate is chosen by the thumbprint before the vault is called - an
+unknown thumbprint, no thumbprint for several certificates, an input not the certificate's key size are refused
+at once, with no call; then the version's rate bucket, its version found (the cached list, or one read on a miss),
+and one `unwrapKey` of it, whose answer is checked as a `PLAINTEXTKEYBLOB` exactly as a sealed key's.
 
 | The vault | The mint |
 | --- | --- |
-| `400` - the input does not decrypt with the version | the one `422 invalid_input` |
-| `401` / `403` - it refuses the service (its role, a disabled version) | `403 mint_refused`, audited `refused`; the reason (status and code) in the log |
-| `404` - the key or the version is gone | `500 service_error` (an operator's) |
+| `400 BadParameter` - the input does not decrypt with the version | the one `422 invalid_input` |
+| another `400` - a request it cannot take | `500 service_error`; the status and code in the log |
+| `401` / `403` - it refuses the service (its role, a version disabled since the list was read); a credential refused or not usable here | `403 mint_refused`, audited `refused`; the reason in the log; the key's list read again at the next mint |
+| `404` - the key or the version is gone | `500 service_error` (an operator's); the list read again at the next mint |
 | `429`, `5xx`, no answer in 15 s | `503 service_unavailable`, with the vault's `Retry-After` when it gave one |
 
-The rate limit's second bucket is the version's (`vault/key/version`), every caller's mints together.
+The rate limit's second bucket is the version's - the key (its source, vault and name, in any case) and the
+certificate's thumbprint - every caller's mints together, taken before the version is looked up: a mint that
+reads the vault again counts. A version disabled in the vault answers `403 mint_refused` while the list still
+holds it, then `500 service_error` once the list is read again (no version holds the certificate); a version past
+its expiry is `500` at once.
 
 ## The secret: `mssql_backup_key`
 
@@ -226,9 +261,11 @@ the old ones still need the old key. So:
    - remove it from the secret and `delete-version` it.
 
 In Key Vault the same: import the new certificate's key as **a new version of the same key** (`az keyvault key
-import` under the same name, or the new PFX as a new version of the certificate), add the certificate to the secret
-- its version is read at the write - and disable or delete the old version in the vault once no backup needs it.
-Never a rotation policy on the key: it makes versions no certificate holds.
+import` under the same name, or the new PFX as a new version of the certificate) and add the certificate to the
+secret - its version is read at the write. To retire the old one: **first remove its certificate from the secret**
+(no mint asks for it then), and only then disable or delete its version in the vault - the other order leaves the
+secret naming a certificate no version holds (`500` for its backups, and a finding of `tresor-server refs`). Never a
+rotation policy on the key: it makes versions no certificate holds.
 
 A different scope or team may as well get a secret, and a key, of its own.
 
