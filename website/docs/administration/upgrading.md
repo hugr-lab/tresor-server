@@ -214,7 +214,7 @@ Nothing else: no migration of the Kubernetes store, no CRD changed, no setting r
 - **An issuer's keys are read again when they change**: a key an issuer stops publishing stops verifying within a
   readiness check (30 s), not at the next restart. The recipes' defaults are v0.8.5.
 
-### Upgrading to 0.9.0 (spec 039)
+### Upgrading to the next release (spec 039; unreleased)
 
 - **Nothing to migrate**; nothing changes until set. **New**: SQL Server backup keys whose private key never
   leaves the service ([SQL Server backup keys](../backup-keys.md)) - tresor's computed parameters (its specs/048):
@@ -228,8 +228,7 @@ Nothing else: no migration of the Kubernetes store, no CRD changed, no setting r
   prefixes an unwrap may use. An entry without `keys` admits no key: an allowlist written for `ref+azkv://` secrets
   does not open its vault's keys to an unwrap. The service's own KEK and signing keys are never admitted.
 - **A security fix**: go.opentelemetry.io/otel 1.47.0 (GO-2026-6974). Upgrade.
-- tresor's conformance suite now runs at tresor `f6cbfd0` (main after its specs/048, with `mint.test`); the recipes'
-  defaults are v0.9.0.
+- tresor's conformance suite now runs at tresor `f6cbfd0` (main after its specs/048, with `mint.test`).
 
 ## Check
 
