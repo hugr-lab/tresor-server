@@ -16,6 +16,7 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -144,13 +145,24 @@ func TestImportRefusals(t *testing.T) {
 	if _, err := Import(syn.file(t, "rsa2048.cert.pem"), pvk2048, password); err != nil {
 		t.Fatalf("a PEM certificate: %v", err)
 	}
+	// an older certificate's 1024-bit key: imported, and it unwraps (a backup is already wrapped under it)
 	small, err := rsa.GenerateKey(rand.Reader, 1024)
 	if err != nil {
 		t.Fatal(err)
 	}
 	smallCert, smallKey := selfSigned(t, small)
-	if _, err := Import(smallCert, smallKey, nil); err == nil || !strings.Contains(err.Error(), "1024 bits") {
+	k1024, err := Import(smallCert, smallKey, nil)
+	if err != nil || k1024.Bits != 1024 {
 		t.Fatalf("a 1024-bit key: %v", err)
+	}
+	blob := append([]byte{0x08, 0x02, 0, 0, 0x10, 0x66, 0, 0, 32, 0, 0, 0}, bytes.Repeat([]byte{7}, 32)...)
+	ct, err := rsa.EncryptOAEP(sha256.New(), rand.Reader, &small.PublicKey, blob, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	slices.Reverse(ct) // as the backup stores it
+	if got, err := Unwrap(k1024.Private, ct); err != nil || !bytes.Equal(got, blob) {
+		t.Fatalf("a 1024-bit key's unwrap: %v", err)
 	}
 	// an unencrypted PVK opens with no password
 	plain := unencryptedPVK(t, syn.file(t, "rsa2048.key.pem"))

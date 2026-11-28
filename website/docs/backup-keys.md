@@ -38,7 +38,7 @@ tresor-server unwrap-key delete -config server.yaml -name backup-2026
 - `-password-file`: the key's password, from a file (its one trailing newline dropped) - never on the command line.
   None for an unencrypted key.
 - The command refuses a key that does not open ("the key does not open with that password"), one whose modulus is
-  not the certificate's, a key that is not RSA or outside 2048-4096 bits. It computes the thumbprint (the upper-case
+  not the certificate's, a key that is not RSA or outside 1024-4096 bits. It computes the thumbprint (the upper-case
   hex SHA-1 of the certificate's DER, as SQL Server shows it) and stores the certificate, the thumbprint and the key
   normalised (PKCS#8) sealed under the KEK, compare-and-set as every write. The container and the password are never
   stored.

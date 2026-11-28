@@ -23,14 +23,15 @@ var (
 	ErrNotRSA      = errors.New("the key is not RSA")
 )
 
-// The modulus' bounds: SQL Server's certificates (2048-4096).
+// The modulus' bounds: what SQL Server's certificates are, 1024 (older ones, imported) to 4096 - the service
+// refuses no key a backup is already wrapped under (the owner, 2026-11-28); Go's crypto/rsa takes no smaller one.
 const (
-	MinBits = 2048
+	MinBits = 1024
 	MaxBits = 4096
 )
 
 // Import opens a certificate (DER or PEM) and its key - a PVK (SQL Server's BACKUP CERTIFICATE), a PFX/PKCS#12,
-// or a PEM (PKCS#1, PKCS#8) - with its password, and checks them: an RSA key of 2048-4096 bits, the certificate's
+// or a PEM (PKCS#1, PKCS#8) - with its password, and checks them: an RSA key of 1024-4096 bits, the certificate's
 // own. Neither the container nor the password is kept.
 func Import(certificate, key, password []byte) (*Key, error) {
 	der, pub, err := parseCertificate(certificate)
