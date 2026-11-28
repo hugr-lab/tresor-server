@@ -35,17 +35,16 @@ if [ "$replicas" -gt 1 ]; then
 	export TRESOR_SERVER_CMD="$proxy -n $replicas -config \"\$TRESOR_TEST_SERVER_CONFIG\" $bin"
 fi
 export TRESOR_SERVER_CONFIG="$root/testdata/keycloak/server.yaml"
-# computed parameters (spec 039, tresor specs/048, 050): tresor's mint.test, on every store. test_keycloak.sh seeds
-# the key first - a tresor_unwrap_key, conformance_backup_keys, the PEMs of its test/data/mint (and v15) - with the
-# ordinary PUT, then the secrets that reference it; nothing is imported before the service starts. A tresor whose
-# script does not seed it yet (it seeded mint+unwrap://key/conformance_backup, which no import makes now) runs
-# without mint.test: the pin moves to the commit that seeds it
-if grep -q conformance_backup_keys "$tresor/scripts/ci/test_keycloak.sh"; then
-	export TRESOR_CONFORMANCE_MINT=1 TRESOR_CONFORMANCE_MINT_V15=1
-	export TRESOR_CONFORMANCE_MINT_REF=mint+unwrap://key/conformance_backup_keys
-else
-	echo "conformance: tresor's test_keycloak.sh seeds no conformance_backup_keys: mint.test is not run" >&2
-fi
+# computed parameters (spec 039, tresor specs/048, 050): tresor's mint.test and mint_v15.test, on every store.
+# test_keycloak.sh seeds the key first - a tresor_unwrap_key, conformance_backup_keys, the PEMs of its
+# test/data/mint (and v15) - with the ordinary PUT, then the secrets that reference it; nothing is imported before
+# the service starts. A tresor whose script does not seed it cannot test this service's mint: refused
+grep -q conformance_backup_keys "$tresor/scripts/ci/test_keycloak.sh" || {
+	echo "conformance: tresor's test_keycloak.sh seeds no conformance_backup_keys (a tresor before specs/050): move the pin" >&2
+	exit 1
+}
+export TRESOR_CONFORMANCE_MINT=1 TRESOR_CONFORMANCE_MINT_V15=1
+export TRESOR_CONFORMANCE_MINT_REF=mint+unwrap://key/conformance_backup_keys
 # the store from the environment, over the file's (spec 002: configuration from the environment)
 export TRESOR_STATE__KIND="$kind"
 export TRESOR_SERVER_WAIT="${TRESOR_SERVER_WAIT:-30}"
