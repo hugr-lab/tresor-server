@@ -17,83 +17,118 @@ and answers the 44-byte PLAINTEXTKEYBLOB. Use is checked, rate-limited and audit
 
 ### The key: where it is held
 
-`"unwrap": "mint+unwrap://<where>"` names the key; the version is always fixed, never "the latest". Two kinds:
+`"unwrap": "mint+unwrap://<where>"` names the key - **with no version**: the secret's certificates choose the
+versions that may serve it (below). Two kinds:
 
 - **Sealed in the service** (phase 1): `mint+unwrap://key/<name>` - a record of type **`tresor_unwrap_key`**, never
   served (not listed, `404` on a read, refused on `PUT /v1/secrets`: as `tresor_service_login`, but not writable over
-  the protocol at all). It is made only by the administrator's command on the service's host, so the key and its
-  password never pass through a DuckDB:
+  the protocol at all - no replace, delete, annotate, grant or shape). It holds **versions** -
+  `{version (1..n, the service's), certificate (DER), thumbprint, bits, private key (PKCS#8), created_at}` - in one
+  param, sealed and redacted. It is made only by an administrator, on the service's host or in the console, so the
+  key and its password never pass through a DuckDB:
 
   ```
   tresor-server unwrap-key import -config … -name backup-2026 -certificate backup.cer -key backup.pvk -password-file pw
-  tresor-server unwrap-key list -config …      # names, thumbprints, sizes, created - never a key
+  tresor-server unwrap-key list -config …      # names, versions, thumbprints, sizes, created - never a key
+  tresor-server unwrap-key delete-version -config … -name backup-2026 -version 1
   tresor-server unwrap-key delete -config … -name backup-2026
   ```
 
-  The command opens the container - PVK (its header, the key blob RC4-encrypted with SHA1(salt || password)[:16]),
-  PFX, or PEM (PKCS#1/PKCS#8) - refuses what does not open, a key whose modulus is not the certificate's, RSA outside
-  2048-4096; computes the thumbprint (upper-case hex SHA-1 of the DER); stores the certificate, the thumbprint and the
-  key normalised (PKCS#8 DER) sealed under the KEK, a write compare-and-set as every other; never the container or the
-  password.
-- **In a KMS** (phases 2-5): the reference names a key **version** in a configured reference source - the same sources,
+  The import opens the container - PVK (its header, the key blob RC4-encrypted with SHA1(salt || password)[:16]),
+  PFX (one with a SHA-1 MAC: golang.org/x/crypto/pkcs12; SQL Server 2025's SHA-256 MAC is refused by name), or PEM
+  (PKCS#1/PKCS#8) - refuses what does not open, a key whose modulus is not the certificate's, RSA outside 2048-4096;
+  computes the thumbprint (upper-case hex SHA-1 of the DER); stores the certificate, the thumbprint and the key
+  normalised (PKCS#8 DER) sealed under the KEK, a write compare-and-set as every other; never the container or the
+  password. An existing name gets the certificate as a **new version**; a certificate already a version is refused.
+  `delete-version` removes one (never the last), `delete` the record - each refused while a secret's certificates
+  still name it, unless forced. Each change is audited (the OS user as `host:<user>`, the thumbprint).
+- **In a KMS** (phases 2-5): the reference names a key in a configured reference source - the same sources,
   credentials and allowlists as `ref+` ([References](../../website/docs/references.md)); `ref+` reads a value,
   `mint+unwrap` calls the source's decrypt and reads nothing:
 
   | Source | Reference | Operation |
   | --- | --- | --- |
-  | Azure Key Vault | `mint+unwrap://azkv/<vault>/<key>/<version>` | `unwrapKey`, RSA-OAEP-256 |
+  | Azure Key Vault | `mint+unwrap://azkv/<vault>/<key>` | `unwrapKey`, RSA-OAEP-256 |
   | AWS KMS | `mint+unwrap://aws/<key ARN>` | `Decrypt`, `RSAES_OAEP_SHA_256` (asymmetric keys do not rotate) |
-  | GCP Cloud KMS | `mint+unwrap://gcp/projects/…/cryptoKeyVersions/<n>` | `asymmetricDecrypt` (OAEP SHA-256) |
-  | OpenBao / Vault Transit | `mint+unwrap://vault/<mount>/<key>?version=<n>` | `decrypt` of `vault:v<n>:<base64>` - to verify live: OAEP SHA-256 for hash and MGF1 |
+  | GCP Cloud KMS | `mint+unwrap://gcp/projects/…/cryptoKeys/<key>` | `asymmetricDecrypt` (OAEP SHA-256) |
+  | OpenBao / Vault Transit | `mint+unwrap://vault/<mount>/<key>` | `decrypt` of `vault:v<n>:<base64>` - to verify live: OAEP SHA-256 for hash and MGF1 |
 
-  A reference without its version is refused at write. The key is imported into the KMS with its own tools,
-  non-exportable; the service reads the version's public key at write (getKey / GetPublicKey / getPublicKey / transit
-  read) and refuses a modulus not the secret's certificate's. Changing the service's KMS credentials never needs a key
-  imported again.
+  The versions that serve a secret are those whose public key is one of its certificates' - matched by the public
+  keys (getKey / GetPublicKey / getPublicKey / transit read), never "the latest"; an Azure Key Vault Certificate
+  object gives its versions' certificates directly. The key is imported into the KMS with its own tools,
+  non-exportable. Phase 1 parses these references and refuses them at write ("not served by this version").
+
+#### The console
+
+The import, the list and the deletes are in the console too (Administration › Backup keys), through its own API,
+administrators only as the rest of `/admin/v1`, every request audited:
+
+- `GET /admin/v1/unwrap-keys` - `[{name, owner, created_at, versions: [{version, thumbprint, bits, created_at,
+  referenced_by}], referenced_by}]`, never a key;
+- `POST /admin/v1/unwrap-keys` `{name, certificate (base64 DER or PEM), key (base64 of the file), password}` →
+  `201 {name, version, created, thumbprint, bits}`; the same checks as the command, `422` naming what was refused,
+  `409` for a certificate already a version (or a name a secret holds); at most 64 KiB;
+- `DELETE /admin/v1/unwrap-keys/{name}` and `…/versions/{version}` → `204`; `409` naming the secrets that use it
+  unless `?force=true`, and for the last version.
+
+The screen reads the files in the browser and sends them once over TLS; the password and the files are cleared when
+the request ends. The service keeps only the normalised key, sealed.
 
 ### Rotation
 
 A SQL Server certificate's key never changes: rotating is a new certificate, which wraps new backups while the old
-still need the old key. Each certificate is an `mssql_backup_key` of its own (the same scope allowed), chosen by the
-backup's thumbprint; a KMS's own rotation makes new material no certificate holds, so a reference fixes its version and
-the KMS's automatic rotation must not change it (Azure: no rotation policy on such a key; GCP: no automatic rotation on
-the key ring's key; Transit: `min_decryption_version` kept at or below the oldest version still read). An old key is
-deleted by the administrator once no kept backup needs it - the mints' audit, by thumbprint, shows which are still
-read.
+still need the old key. The new certificate is **a new version** of the key (an import under the same name) and is
+**added to the secret's certificates**; mssql picks the version by the backup's thumbprint. In a KMS, its own
+rotation makes new material no certificate holds - such a version serves no secret until its certificate is listed
+(Azure: no rotation policy on such a key; GCP: no automatic rotation; Transit: `min_decryption_version` kept at or
+below the oldest version still read). An old version is deleted by the administrator once no kept backup needs it -
+the mints' audit, by thumbprint, shows which are still read.
 
 ### The secret: `mssql_backup_key`
 
-- `certificate` and `thumbprint` - **public** (tresor specs/048 `public`: in the descriptor, so mssql picks the key -
-  longest scope, then thumbprint - with no material fetched); `unwrap: "mint+unwrap://…"` - an **operation** (in
-  `operations`, never in `params`). At write the service computes the thumbprint from the certificate (and refuses a
-  `thumbprint` that differs) and refuses a key whose certificate - a sealed record's, or a KMS version's public key -
-  is not the secret's.
-- Public params: built in for `mssql_backup_key` (`certificate`, `thumbprint`), and `public_params: {<type>: [..]}`
-  in the configuration for other types. A public param is never a generated value, a reference or in `redact_keys`.
+- `certificates` (`VARCHAR[]`, base64 DER) and `thumbprints` (`VARCHAR[]`, upper-case hex, in the same order) -
+  **public** (tresor specs/048 `public`: in the descriptor of a caller who holds `use`, so mssql picks the key -
+  longest scope, then thumbprint - with no material fetched); one `certificate` / `thumbprint` stays accepted, and is
+  public the same. The certificates are the **allow-list** of the key's versions: only a version whose certificate
+  is one of them serves the secret.
+- `unwrap: "mint+unwrap://…"` - an **operation** (in `operations`, never in `params` nor `redact_keys`). At write
+  the service refuses: a key not held, a certificate that is no version of it, a thumbprint not its certificate's
+  (in order), no certificate; a KMS's reference in phase 1; the client's `computed` marker written back.
+- Public params: built in for `mssql_backup_key` (`certificates`, `thumbprints`, `certificate`, `thumbprint`), and
+  `public_params: {<type>: [..]}` in the configuration for other types (or over the built-in). A public param is
+  never a generated value, a reference, an operation or in `redact_keys`.
 
 ### The mint
 
-`POST /v1/secrets/{name}/mint` `{"param": "unwrap", "input": "<base64>"}`:
+`POST /v1/secrets/{name}/mint` `{"param": "unwrap", "input": "<base64>", "context": {"thumbprint": "<hex>"}}`:
 
-1. **Who**: the caller holds `use` on the secret (under a delegation grant, the server's grants, the user audited);
-   else `404`. The key itself is granted nothing: only an administrator writes a secret that references it (admins
-   manage), and a sealed record is made only on the service's host.
+1. **Who**: the caller holds `use` on the secret (under a delegation grant, the server's grants, both identities
+   audited); a secret it cannot see `404`, seen with no `use` `403 no_verb` (`actor_not_allowed` under a grant), a
+   param not in `operations` `404`. The key itself is granted nothing: only an administrator writes a secret that
+   references it (admins manage), and a sealed record is made only by an administrator.
 2. **Rate**: a token bucket per (caller, secret) - `mint: {burst, per_second}`, by default a striped backup's size
    (64) and 8/s; `429 rate_limited` with `Retry-After`.
-3. **Unwrap**: base64 → at most 512 bytes → reversed (CryptoAPI little-endian) → RSA-OAEP, SHA-256 and MGF1-SHA-256
-   (Go's `rsa.DecryptOAEP`; or the KMS) → a PLAINTEXTKEYBLOB checked: `bType 0x08`, `bVersion 0x02`, `aiKeyAlg` one
-   of AES-128/192/256 (`0x660E/0x660F/0x6610`) or 3DES (`0x6603`), the length the algorithm's, 44 bytes. **Never
-   PKCS#1 v1.5** (a Bleichenbacher oracle).
-4. **One error**: any failure - base64, size, decryption, the blob's shape, the KMS's answer - is the same
-   `422 invalid_input` with a fixed detail; the service never says which step failed nor echoes a decrypted byte.
-5. **Answer**: `200 {"value": "<base64 PLAINTEXTKEYBLOB>", "cache_ttl": <s>}`.
-6. **Audit** (kind `mint`): the secret, the caller (both identities under a grant), the param, the thumbprint,
-   sha256(input), the outcome (`ok`, `invalid_input`, `rate_limited`, `denied`); never the value.
+3. **The version**: `context.thumbprint` (an object of strings; unknown keys ignored; compared in any case) chooses
+   it among the secret's certificates; without one, a secret of one certificate uses it, one of several is refused
+   (`invalid_input`) - versions are never tried in turn, so a bad input costs one decryption.
+4. **Unwrap**: base64 (standard, padded) → at most 512 bytes → reversed (CryptoAPI little-endian) → RSA-OAEP,
+   SHA-256 and MGF1-SHA-256, no label (Go's `rsa.DecryptOAEP`; or the KMS) → a PLAINTEXTKEYBLOB checked: `bType
+   0x08`, `bVersion 0x02`, reserved 0, `aiKeyAlg` (u32 LE) one of AES-128/192/256 (`0x660E/0x660F/0x6610`) or 3DES
+   (`0x6603`), `dwKeySize` (u32 LE) the algorithm's, its bytes present, zeros after them to SQL Server's 44 bytes;
+   answered as decrypted. **Never PKCS#1 v1.5** (a Bleichenbacher oracle).
+5. **One error**: any failure of the computation - base64, size, an unknown thumbprint, decryption, the blob's
+   shape, the KMS's answer - is the same `422 invalid_input` with a fixed detail; the service never says which step
+   failed nor echoes a decrypted byte. A key that does not open is `500 service_error` (an operator's); a KMS that
+   refuses the service `403 mint_refused`, one that does not answer `503` (later phases).
+6. **Answer**: `200 {"value": "<base64 PLAINTEXTKEYBLOB>", "cache_ttl": <s>}`.
+7. **Audit** (kind `mint`): the secret, the caller (both identities under a grant), the param, the version's
+   thumbprint, sha256(input), the context, the outcome (`ok`, `invalid_input`, `rate_limited`, `denied`,
+   `refused`); never the input or the value.
 
 ### Caching
 
 The owner: the client caches. The service answers `cache_ttl` = `mint.cache_ttl` (default 5m; 0: none); tresor keeps
-the value in memory only, per caller's view, keyed by (secret, version, param, SHA-256 of the input) - tresor
+the value in memory only, per caller's view, keyed by (secret, version, param, SHA-256 of the input, the context) - tresor
 specs/048. A revoked grant then takes effect within `cache_ttl`.
 
 ## Enforcement & security
@@ -101,22 +136,24 @@ specs/048. A revoked grant then takes effect within `cache_ttl`.
 - The mint is a decryption oracle for whoever holds `use`: grant the secret to the narrow role that restores
   backups; the rate limit and the audit bound and record it. OAEP only; one error; nothing decrypted echoed.
 - The private key never leaves the service (sealed) or the KMS; the password is never stored.
-- Fail closed: a key record that does not open, a KMS that does not answer - the same `422` to the caller, the reason
-  in the service's log (never a value).
+- Fail closed: a key record that does not open is `500 service_error`, a KMS that does not answer `503` - never a
+  fallback; the reason in the service's log (never a value).
 
 ## Testing
 
-- Go: mssql's vectors (in testdata, test-only): 12 synthetic (RSA 2048/3072/4096 × AES-128/192/256/3DES) and 5 real
+- Go: mssql's vectors (in testdata/mint, test-only): 12 synthetic (RSA 2048/3072/4096 × AES-128/192/256/3DES) and 5 real
   (SQL Server 2025 samples: a backup key, TDE DEKs) - the PVK opened with its test password, the blob unwrapped to the
   expected PLAINTEXTKEYBLOB; the import's refusals (a wrong password, a modulus not the certificate's, a small key);
   the one error for every failure (tampered blob, wrong size, bad base64, PKCS#1 v1.5); the rate limit; revocation;
-  under a delegation grant; the audit.
+  under a delegation grant; the audit; two versions in one record and a secret with both certificates (a mint by each
+  thumbprint, an unknown one refused, none with two certificates refused); the console's API (administrators only,
+  the 409s, a forced delete).
 - tresor's conformance with `TRESOR_CONFORMANCE_MINT`; mssql end to end (a restore of the samples through tresor).
 - Phases 2-4 live: each KMS with an imported test key.
 
 ## Phases
 
-1. The sealed key and its command, the mint, public params, operations in material, `capabilities.mint`, the rate
-   limit, the cache_ttl, the audit, the docs.
+1. The sealed key (versions) and its command, the console's import, the mint, public params, operations in material,
+   `capabilities.mint`, the rate limit, the cache_ttl, the audit, the docs.
 2. Azure Key Vault. 3. AWS KMS. 4. GCP Cloud KMS. 5. OpenBao / Vault Transit (verified live first). Each with a live
    check: two certificates, an old and a new backup both read; the KMS's rotation leaves the old readable.

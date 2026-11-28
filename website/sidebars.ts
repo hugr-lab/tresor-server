@@ -12,6 +12,7 @@ const sidebars: SidebarsConfig = {
     'references',
     'variables',
     'generated',
+    'backup-keys',
     'token-exchange',
     'spiffe',
     'console',
