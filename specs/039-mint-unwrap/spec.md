@@ -97,9 +97,9 @@ versions that may serve it (below). Two kinds:
   by the public key (a miss reads again; still none: `500`); then `POST /keys/{name}/{version}/unwrapkey` (or
   `/decrypt` for a version allowed only that) with `RSA-OAEP-256` and the input reversed; the result checked as the
   PLAINTEXTKEYBLOB by phase 1's validator (`unwrap.UnwrapWith`). The vault's `400 BadParameter` is the one `422
-  invalid_input`; another `400` `500 service_error` (status and code logged); `401`/`403` (its permission, a
-  version disabled since the read) and a credential refused or unavailable `403 mint_refused`, audited `refused`,
-  the reason logged; `404` `500 service_error`; after a `401`/`403`/`404` the key's cached versions are dropped;
+  invalid_input`; another `400` `500 service_error` (status and code logged); `401`/`403` (its permission) and a
+  credential refused or unavailable `403 mint_refused`, audited `refused`, the reason logged; `403 KeyDisabled` (a
+  version disabled since the read: so Key Vault answers, checked live) and `404` `500 service_error`; after a `401`/`403`/`404` the key's cached versions are dropped;
   `429`, `5xx` or no answer within 15 s (two short retries; a `Retry-After` over 2 s is not waited for) `503
   service_unavailable` with the vault's `Retry-After`.
 - **Certificates in Key Vault**: a Certificate object's backing key has its name; the reference to that key works

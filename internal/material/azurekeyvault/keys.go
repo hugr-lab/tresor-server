@@ -10,6 +10,7 @@ package azurekeyvault
 import (
 	"context"
 	"crypto/rsa"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math/big"
@@ -370,15 +371,42 @@ func (e *keyError) Error() string             { return e.detail }
 func (e *keyError) Unwrap() error             { return e.class }
 func (e *keyError) RetryAfter() time.Duration { return e.retryAfter }
 
+// innerCode is a vault error's innererror.code (KeyDisabled under 403 Forbidden), "" without one. The body is read
+// for that code only.
+func innerCode(re *azcore.ResponseError) string {
+	if re.RawResponse == nil {
+		return ""
+	}
+	body, err := runtime.Payload(re.RawResponse)
+	if err != nil {
+		return ""
+	}
+	var e struct {
+		Error struct {
+			Inner struct {
+				Code string `json:"code"`
+			} `json:"innererror"`
+		} `json:"error"`
+	}
+	if json.Unmarshal(body, &e) != nil || len(e.Error.Inner.Code) > 64 {
+		return ""
+	}
+	return e.Error.Inner.Code
+}
+
 // classify sorts a vault's or a credential's error: a decryption's 400 BadParameter is the input's (input: the
 // ciphertext does not decrypt), any other 400 the service's request (a fault), a 404 the key's (gone), 401/403 and
-// a credential that refuses or cannot be used the service's permission (refused), a throttle, a 5xx or no answer
-// an outage. The status and code are named, never a body.
+// a credential that refuses or cannot be used the service's permission (refused) - but a 403 KeyDisabled the key's
+// (a version disabled in the vault, as live: an operator's, as one gone) -, a throttle, a 5xx or no answer an outage.
+// The status and codes are named, never a body.
 func classify(err error, input bool, what string) error {
 	var re *azcore.ResponseError
 	if errors.As(err, &re) {
-		e := &keyError{detail: fmt.Sprintf("%s: the vault answered %d %s", what, re.StatusCode, re.ErrorCode)}
+		inner := innerCode(re)
+		e := &keyError{detail: strings.TrimSpace(fmt.Sprintf("%s: the vault answered %d %s %s", what, re.StatusCode, re.ErrorCode, inner))}
 		switch {
+		case re.StatusCode == http.StatusForbidden && inner == "KeyDisabled":
+			e.class = material.ErrKeyGone
 		case re.StatusCode == http.StatusBadRequest && input && re.ErrorCode == "BadParameter":
 			e.class = material.ErrKeyInput
 		case re.StatusCode == http.StatusBadRequest:

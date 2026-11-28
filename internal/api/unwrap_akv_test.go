@@ -194,13 +194,13 @@ func TestMintAzureKeyVault(t *testing.T) {
 		t.Fatal("the vault's refusal is logged, by its status and code")
 	}
 
-	// a version disabled in the vault: it refuses it at once (403); once read again, a write naming its
-	// certificate is refused, and a mint by it is an operator's (500)
+	// a version disabled in the vault: it answers 403 KeyDisabled (as live), an operator's (500) at once; read
+	// again, a write naming its certificate is refused, and a mint by it is still the operator's
 	if r := mint("restore", v3072, v3072.Thumbprint); r.status != 200 { // read again: the 404 dropped the cache
 		t.Fatalf("after the vault healed: %d %s", r.status, r.body)
 	}
 	v.SetEnabled("backup", id2048, false)
-	if r := mint("restore", v2048, v2048.Thumbprint); r.status != 403 || r.problemType(t) != "mint_refused" {
+	if r := mint("restore", v2048, v2048.Thumbprint); r.status != 500 || r.problemType(t) != "service_error" {
 		t.Fatalf("a disabled version: %d %s", r.status, r.body)
 	}
 	if r := f.do("PUT", "/v1/secrets/other", f.admin, backupSecret(ref, []string{b64(k2048)}, nil)); r.status != 422 ||

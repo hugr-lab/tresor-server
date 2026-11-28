@@ -320,7 +320,12 @@ func (v *Vault) decrypt(w http.ResponseWriter, r *http.Request, name string, ver
 	for _, o := range ver.Ops {
 		allowed = allowed || strings.EqualFold(o, map[string]string{"unwrapkey": "unwrapKey", "decrypt": "decrypt"}[op])
 	}
-	if !ver.Enabled || !allowed {
+	if !ver.Enabled { // as Key Vault answers: 403 Forbidden, innererror KeyDisabled
+		answer(w, http.StatusForbidden, map[string]any{"error": map[string]any{"code": "Forbidden", "message": "Forbidden",
+			"innererror": map[string]string{"code": "KeyDisabled"}}})
+		return
+	}
+	if !allowed {
 		vaultError(w, http.StatusForbidden, "Forbidden")
 		return
 	}

@@ -162,9 +162,10 @@ func TestKeyVersions(t *testing.T) {
 	if _, err := s.Decrypt(ctx, ref, id4, make([]byte, 256)); !errors.Is(err, material.ErrKeyInput) {
 		t.Fatalf("a bad ciphertext: %v", err)
 	}
-	// a disabled version: the vault's 403 - and the cached versions dropped, read at the next use
+	// a disabled version: the vault's 403 KeyDisabled, the key's (gone) - and the cached versions dropped, read at
+	// the next use
 	lists, _ := v.Counts()
-	if _, err := s.Decrypt(ctx, ref, id1, encrypt(t, k1, "x")); !errors.Is(err, material.ErrKeyRefused) {
+	if _, err := s.Decrypt(ctx, ref, id1, encrypt(t, k1, "x")); !errors.Is(err, material.ErrKeyGone) {
 		t.Fatalf("a disabled version: %v", err)
 	}
 	s.KeyVersions(ctx, ref, material.KeyCached)

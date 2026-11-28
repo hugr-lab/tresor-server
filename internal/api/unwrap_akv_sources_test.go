@@ -65,10 +65,10 @@ func TestMintAzureKeyVaultSources(t *testing.T) {
 	if r := mint(v2048); r.status != 200 || r.json(t)["value"] != v2048.value(t) {
 		t.Fatalf("a version allowed decrypt only: %d %s", r.status, r.body)
 	}
-	// a persistent miss: the version disabled - the vault refuses it once (cached), then its versions are read
-	// once, whatever the mints
+	// a persistent miss: the version disabled - the vault's 403 KeyDisabled once (cached: an operator's, 500),
+	// then its versions are read once, whatever the mints
 	v.SetEnabled("backup", id3072, false)
-	if r := mint(v3072); r.status != 403 {
+	if r := mint(v3072); r.status != 500 {
 		t.Fatalf("a disabled version, cached: %d %s", r.status, r.body)
 	}
 	lists, _ := v.Counts()

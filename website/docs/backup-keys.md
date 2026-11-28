@@ -174,15 +174,15 @@ and one `unwrapKey` of it, whose answer is checked as a `PLAINTEXTKEYBLOB` exact
 | --- | --- |
 | `400 BadParameter` - the input does not decrypt with the version | the one `422 invalid_input` |
 | another `400` - a request it cannot take | `500 service_error`; the status and code in the log |
-| `401` / `403` - it refuses the service (its role, a version disabled since the list was read); a credential refused or not usable here | `403 mint_refused`, audited `refused`; the reason in the log; the key's list read again at the next mint |
-| `404` - the key or the version is gone | `500 service_error` (an operator's); the list read again at the next mint |
+| `401` / `403` - it refuses the service (its role); a credential refused or not usable here | `403 mint_refused`, audited `refused`; the reason in the log; the key's list read again at the next mint |
+| `403 KeyDisabled` - a version disabled since the list was read; `404` - the key or the version is gone | `500 service_error` (an operator's); the list read again at the next mint |
 | `429`, `5xx`, no answer in 15 s | `503 service_unavailable`, with the vault's `Retry-After` when it gave one |
 
 The rate limit's second bucket is the version's - the key (its source, vault and name, in any case) and the
 certificate's thumbprint - every caller's mints together, taken before the version is looked up: a mint that
-reads the vault again counts. A version disabled in the vault answers `403 mint_refused` while the list still
-holds it, then `500 service_error` once the list is read again (no version holds the certificate); a version past
-its expiry is `500` at once.
+reads the vault again counts. A version disabled in the vault is `500 service_error`, whether the list still
+holds it (the vault's `403 KeyDisabled`, checked live) or was read again (no version holds the certificate); a
+version past its expiry is `500` at once.
 
 ## The secret: `mssql_backup_key`
 
