@@ -5,7 +5,7 @@
 #
 #   scripts/ci/tresor_checkout.sh <dir> [--submodules]    # --submodules: to build it (duckdb, ...)
 set -euo pipefail
-TRESOR_COMMIT=ced333fe7ad126657d9255a9e5cf6499efd5d636 # tresor spec-050's head (seeds conformance_backup_keys, mint_v15.test): to move to its merge in main
+TRESOR_COMMIT=86406d37f2c78783c8783d7c7f7093a243f7b404 # tresor main after its specs/050 (computed params by reference, every SQL Server version): mint.test, mint_v15.test
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 dest="${1:?usage: tresor_checkout.sh <dir> [--submodules]}"
 
