@@ -122,6 +122,7 @@ az keyvault key import --vault-name corp-vault -n sql-backup --byok-file backup.
 az keyvault certificate import --vault-name corp-vault -n sql-backup -f backup.pfx --password "$(cat pw)"
 ```
 
+- **The key's name**: not `backup` - Key Vault refuses it (a word of its own API); `sql-backup` is fine.
 - A **Key Vault certificate** has a backing key of the same name; `mint+unwrap://azkv/corp-vault/sql-backup` is
   that key, its versions the certificate's versions. Import it with a policy whose key is not exportable
   (`exportable: false`); the certificate's secret (the PFX) is then not readable either.
