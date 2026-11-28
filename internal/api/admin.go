@@ -422,6 +422,9 @@ func (s *Server) adminParams(w http.ResponseWriter, r *http.Request) {
 			return nil, fmt.Errorf("%w: %v", errInvalid, err)
 		}
 		if redact, err = s.checkOperations(r.Context(), current.Type, params, redact); err != nil { // spec 039
+			if errors.Is(err, errKeyUnavailable) {
+				return nil, err // 503: the key's source did not answer
+			}
 			return nil, fmt.Errorf("%w: %v", errInvalid, err)
 		}
 		next := *current

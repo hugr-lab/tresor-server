@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/hugr-lab/tresor-server/internal/keys"
 	"github.com/hugr-lab/tresor-server/internal/material"
@@ -24,7 +25,8 @@ type Finding struct {
 }
 
 // Run checks every secret and variable in st against r, reporting each finding to found as it comes; the number
-// of entries read. Only a sealed entry is a finding: any other error of the store or the KEK, or the context's
+// of entries read. A secret's mint+unwrap:// to a key in a source (spec 039) is checked against the source's
+// allowlist - and, with resolve, its versions read: each certificate an enabled version's. Only a sealed entry is a finding: any other error of the store or the KEK, or the context's
 // end, stops the run - an outage is no finding.
 func Run(ctx context.Context, st state.Store, r *material.Resolver, resolve bool, found func(Finding)) (int, error) {
 	checked := 0
@@ -62,7 +64,7 @@ func Run(ctx context.Context, st state.Store, r *material.Resolver, resolve bool
 				found(Finding{Kind: ns.kind, Name: d.Name, Param: f.Param, Reason: f.Err.Error()})
 			}
 			if ns.kind == "secret" && !unwrap.IsType(sec.Type) {
-				for _, f := range operations(ctx, st, sec, keyVersions) {
+				for _, f := range operations(ctx, st, r, resolve, sec, keyVersions) {
 					found(Finding{Kind: ns.kind, Name: d.Name, Param: f[0], Reason: f[1]})
 				}
 			}
@@ -72,8 +74,10 @@ func Run(ctx context.Context, st state.Store, r *material.Resolver, resolve bool
 }
 
 // operations are a secret's mint+unwrap:// params that would not serve (spec 039): a reference this version does
-// not serve, a sealed key not held (or that does not read), a certificate of the secret no version holds.
-func operations(ctx context.Context, st state.Store, sec *state.Secret, read map[string][]unwrap.Version) [][2]string {
+// not serve, a sealed key not held (or that does not read), a certificate of the secret no version holds; a key in
+// a source the configuration does not admit, or (resolve) whose versions do not hold a certificate or do not read.
+func operations(ctx context.Context, st state.Store, r *material.Resolver, resolve bool, sec *state.Secret,
+	read map[string][]unwrap.Version) [][2]string {
 	var out [][2]string
 	ops := unwrap.Operations(sec.Params)
 	params := make([]string, 0, len(ops))
@@ -82,11 +86,29 @@ func operations(ctx context.Context, st state.Store, sec *state.Secret, read map
 	}
 	slices.Sort(params)
 	for _, param := range params {
-		name, err := unwrap.ParseRef(ops[param])
+		ref, err := unwrap.ParseRef(ops[param])
 		if err != nil {
 			out = append(out, [2]string{param, "the reference " + err.Error()})
 			continue
 		}
+		if ref.Sealed == "" {
+			src, kref, err := unwrap.KMSKey(r, ref)
+			if err != nil {
+				out = append(out, [2]string{param, "the reference " + err.Error()})
+				continue
+			}
+			if !resolve {
+				continue
+			}
+			rctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+			err = unwrap.CheckKMSSecret(rctx, src, kref, sec.Params)
+			cancel()
+			if err != nil {
+				out = append(out, [2]string{param, err.Error()})
+			}
+			continue
+		}
+		name := ref.Sealed
 		versions, ok := read[name]
 		if !ok {
 			_, versions, err = unwrap.Read(ctx, st, name)

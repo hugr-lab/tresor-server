@@ -209,7 +209,7 @@ func TestRefsDanglingUnwrap(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{"secret\tgone\tunwrap\tno sealed key", "secret\tstale\tunwrap\tthe certificate C87512",
-		"secret\tkms\tunwrap\tthe reference names a key in a KMS"} {
+		"secret\tkms\tunwrap\tthe reference names a key in azkv: no source"} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("no %q in:\n%s", want, out.String())
 		}

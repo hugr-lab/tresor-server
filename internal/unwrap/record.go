@@ -245,6 +245,13 @@ func Matching(versions []Version, certs [][]byte) []Version {
 // certificate, each one a version's; a thumbprint is its certificate's - `thumbprint` the `certificate`'s,
 // `thumbprints` the `certificates`' in the same order.
 func CheckSecret(params map[string]json.RawMessage, versions []Version, keyName string) error {
+	return CheckSecretBy(params, func(c []byte) bool { return len(Matching(versions, [][]byte{c})) > 0 },
+		fmt.Sprintf("the sealed key %q", keyName))
+}
+
+// CheckSecretBy is CheckSecret for a key whose versions held says (a KMS's: by their public keys); key names it
+// in the refusal.
+func CheckSecretBy(params map[string]json.RawMessage, held func(cert []byte) bool, key string) error {
 	certs, err := CertificatesOf(params)
 	if err != nil {
 		return err
@@ -253,8 +260,8 @@ func CheckSecret(params map[string]json.RawMessage, versions []Version, keyName 
 		return errors.New("a secret that unwraps names its certificates (certificates, or certificate)")
 	}
 	for _, c := range certs {
-		if len(Matching(versions, [][]byte{c})) == 0 {
-			return fmt.Errorf("the certificate %s is no version of the sealed key %q", Thumbprint(c), keyName)
+		if !held(c) {
+			return fmt.Errorf("the certificate %s is no version of %s", Thumbprint(c), key)
 		}
 	}
 	for _, pair := range [][2]string{{SecretCertificate, SecretThumbprint}, {SecretCertificates, SecretThumbprints}} {

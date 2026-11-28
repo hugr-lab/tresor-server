@@ -729,6 +729,10 @@ func (s *Server) putSecret(w http.ResponseWriter, r *http.Request) {
 	body.RedactKeys = redact
 	// operations (spec 039): a sealed key's, its versions the secret's certificates
 	if body.RedactKeys, err = s.checkOperations(r.Context(), body.Type, body.Params, body.RedactKeys); err != nil {
+		if errors.Is(err, errKeyUnavailable) {
+			problem(w, http.StatusServiceUnavailable, "service_unavailable", strings.TrimPrefix(err.Error(), errKeyUnavailable.Error()+": "))
+			return
+		}
 		problem(w, http.StatusUnprocessableEntity, "invalid_secret", err.Error())
 		return
 	}
@@ -877,6 +881,8 @@ func (s *Server) mutate(w http.ResponseWriter, r *http.Request, verb string,
 		problem(w, http.StatusForbidden, "no_verb", strings.TrimPrefix(err.Error(), errNotHeld.Error()+": "))
 	case errors.Is(err, errInvalid):
 		problem(w, http.StatusUnprocessableEntity, "invalid_secret", strings.TrimPrefix(err.Error(), errInvalid.Error()+": "))
+	case errors.Is(err, errKeyUnavailable): // an operation's key source did not answer (spec 039): fail closed
+		problem(w, http.StatusServiceUnavailable, "service_unavailable", strings.TrimPrefix(err.Error(), errKeyUnavailable.Error()+": "))
 	case errors.Is(err, errPrecondition):
 		problem(w, http.StatusPreconditionFailed, "precondition_failed", "the entry changed: If-Match not met")
 	case errors.Is(err, state.ErrNotFound):

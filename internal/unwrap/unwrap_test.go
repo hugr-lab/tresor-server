@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hugr-lab/tresor-server/internal/material"
 	"github.com/hugr-lab/tresor-server/internal/state"
 	"github.com/hugr-lab/tresor-server/internal/state/memory"
 )
@@ -234,18 +235,32 @@ func TestUnwrapOneError(t *testing.T) {
 	}
 }
 
-// references: a sealed key's name; a KMS's refused by this version; anything else malformed
+// references: a sealed key's name; a key in a source, its scheme and the rest (the source's to parse); a KMS this
+// version does not serve refused when no source of its name unwraps; anything else malformed
 func TestParseRef(t *testing.T) {
-	if name, err := ParseRef("mint+unwrap://key/backup-2026"); err != nil || name != "backup-2026" {
-		t.Fatalf("a sealed key: %q %v", name, err)
+	if ref, err := ParseRef("mint+unwrap://key/backup-2026"); err != nil || ref != (Ref{Sealed: "backup-2026"}) {
+		t.Fatalf("a sealed key: %+v %v", ref, err)
 	}
-	for _, ref := range []string{"mint+unwrap://azkv/v/k/1", "mint+unwrap://aws/arn:aws:kms:x", "mint+unwrap://gcp/projects/p",
-		"mint+unwrap://vault/transit/k?version=1"} {
-		if _, err := ParseRef(ref); err == nil || !strings.Contains(err.Error(), "not served by this version") {
-			t.Fatalf("%s: %v", ref, err)
+	if ref, err := ParseRef("mint+unwrap://azkv/corp-vault/backup"); err != nil || ref != (Ref{Scheme: "azkv", Where: "corp-vault/backup"}) {
+		t.Fatalf("a key in Key Vault: %+v %v", ref, err)
+	}
+	for _, text := range []string{"mint+unwrap://aws/arn:aws:kms:x", "mint+unwrap://gcp/projects/p", "mint+unwrap://vault/transit/k"} {
+		ref, err := ParseRef(text)
+		if err != nil {
+			t.Fatalf("%s: %v", text, err)
+		}
+		if _, _, err := KMSKey(material.New(), ref); err == nil || !strings.Contains(err.Error(), "not served by this version") {
+			t.Fatalf("%s: %v", text, err)
 		}
 	}
-	for _, ref := range []string{"mint+unwrap://key/", "mint+unwrap://other/x", "ref+vault://x"} {
+	{
+		ref, _ := ParseRef("mint+unwrap://azkv/v/k")
+		if _, _, err := KMSKey(nil, ref); err == nil || !strings.Contains(err.Error(), "no source for azkv is configured") {
+			t.Fatalf("no azkv source: %v", err)
+		}
+	}
+	for _, ref := range []string{"mint+unwrap://key/", "mint+unwrap://other", "mint+unwrap://Azkv/v/k", "mint+unwrap://azkv/",
+		"ref+vault://x"} {
 		if _, err := ParseRef(ref); err == nil {
 			t.Fatalf("%s: accepted", ref)
 		}

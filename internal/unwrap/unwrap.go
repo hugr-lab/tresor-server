@@ -14,12 +14,15 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+
+	"github.com/hugr-lab/tresor-server/internal/material"
 )
 
 // Type is the sealed key's record type: never served, written only by tresor-server's own import.
 const Type = "tresor_unwrap_key"
 
-// RefPrefix begins a param served by a mint (an operation): mint+unwrap://key/<name> in phase 1.
+// RefPrefix begins a param served by a mint (an operation): mint+unwrap://key/<name> (a sealed key), or
+// mint+unwrap://<source>/<key> (a key in a configured source: azkv, spec 039 phase 2).
 const RefPrefix = "mint+unwrap://"
 
 // MaxInput is the most an unwrap takes: a wrapped key of an RSA-4096 certificate.
@@ -61,26 +64,31 @@ func Operations(params map[string]json.RawMessage) map[string]string {
 	return out
 }
 
-// kmsKinds are the KMS references of spec 039's later phases: parsed, and refused by this version.
-var kmsKinds = []string{"azkv/", "aws/", "gcp/", "vault/"}
+// Ref is a mint+unwrap:// reference: a sealed key's (Sealed, its name), or a key in a source (its Scheme, and
+// Where - what follows it, the source's to parse).
+type Ref struct {
+	Sealed        string
+	Scheme, Where string
+}
 
-// ParseRef reads mint+unwrap://key/<name>: the sealed key's name. A KMS's reference is refused by this version.
-func ParseRef(ref string) (string, error) {
+// ParseRef reads mint+unwrap://key/<name> (a sealed key), or mint+unwrap://<source>/<where> (a key in a source:
+// whether one is configured, and admits it, is the source's to say).
+func ParseRef(ref string) (Ref, error) {
 	rest, ok := strings.CutPrefix(ref, RefPrefix)
 	if !ok {
-		return "", errors.New("is no mint+unwrap:// reference")
+		return Ref{}, errors.New("is no mint+unwrap:// reference")
 	}
-	for _, kind := range kmsKinds {
-		if strings.HasPrefix(rest, kind) {
-			return "", fmt.Errorf("names a key in a KMS (mint+unwrap://%s…): not served by this version - "+
-				"a sealed key only, mint+unwrap://key/<name>", kind)
+	if name, ok := strings.CutPrefix(rest, "key/"); ok {
+		if name == "" {
+			return Ref{}, errors.New("is no mint+unwrap://key/<name> reference")
 		}
+		return Ref{Sealed: name}, nil
 	}
-	name, ok := strings.CutPrefix(rest, "key/")
-	if !ok || name == "" {
-		return "", errors.New("is no mint+unwrap://key/<name> reference")
+	scheme, where, ok := strings.Cut(rest, "/")
+	if !ok || where == "" || !material.SchemeName(scheme) {
+		return Ref{}, errors.New("is no mint+unwrap://key/<name> nor mint+unwrap://<source>/<key> reference")
 	}
-	return name, nil
+	return Ref{Scheme: scheme, Where: where}, nil
 }
 
 // Key is a certificate and its key, as an import opened them.
@@ -115,20 +123,37 @@ const blobSize = 44
 // with RSA-OAEP (SHA-256, MGF1-SHA-256 - never PKCS#1 v1.5), and checked as a PLAINTEXTKEYBLOB. Any failure is
 // ErrInput, wrapped with the step for the service's log only.
 func Unwrap(priv *rsa.PrivateKey, wrapped []byte) ([]byte, error) {
+	return UnwrapWith(priv.Size(), wrapped, func(ct []byte) ([]byte, error) {
+		// rsa.DecryptOAEP's MGF1 uses the same hash (SHA-256), as SQL Server's
+		blob, err := rsa.DecryptOAEP(sha256.New(), nil, priv, ct, nil)
+		if err != nil {
+			return nil, ErrInput
+		}
+		return blob, nil
+	})
+}
+
+// UnwrapWith is Unwrap with the decryption elsewhere (a key in a KMS, spec 039): size is the key's modulus in
+// bytes; decrypt gets the ciphertext reversed (big-endian, as RSA-OAEP-256 takes it) and answers ErrInput for one
+// that does not decrypt - any other error of its own is returned as it is (not the input's: the KMS's). What it
+// decrypts is checked as a PLAINTEXTKEYBLOB exactly as Unwrap's.
+func UnwrapWith(size int, wrapped []byte, decrypt func(ct []byte) ([]byte, error)) ([]byte, error) {
 	if len(wrapped) == 0 || len(wrapped) > MaxInput {
 		return nil, fmt.Errorf("%w: its size", ErrInput)
 	}
-	if len(wrapped) != priv.Size() {
+	if len(wrapped) != size {
 		return nil, fmt.Errorf("%w: not the key's size", ErrInput)
 	}
 	ct := make([]byte, len(wrapped))
 	for i, b := range wrapped {
 		ct[len(ct)-1-i] = b
 	}
-	// rsa.DecryptOAEP's MGF1 uses the same hash (SHA-256), as SQL Server's
-	blob, err := rsa.DecryptOAEP(sha256.New(), nil, priv, ct, nil)
-	if err != nil {
+	blob, err := decrypt(ct)
+	if errors.Is(err, ErrInput) {
 		return nil, fmt.Errorf("%w: decryption", ErrInput)
+	}
+	if err != nil {
+		return nil, err
 	}
 	if !plaintextKeyBlob(blob) {
 		clear(blob)
