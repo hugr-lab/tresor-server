@@ -252,6 +252,26 @@ func TestKeyRecord(t *testing.T) {
 		!strings.Contains(string(r.body), "granted to no one") {
 		t.Fatalf("a key record granted: %d %s", r.status, r.body)
 	}
+	// a replace never changes a type into or out of the service's own: a granted secret made a key record keeping
+	// its grants, or a key record made servable to read its keys
+	f.do("PUT", "/v1/secrets/lake", f.admin, s3Secret)
+	f.do("PUT", "/v1/secrets/lake/grants/a", f.admin, `{"principal":"role:analysts","verbs":["use"]}`)
+	if r := f.do("PUT", "/v1/secrets/lake", f.admin, keyRecord(k2048.PEM)); r.status != 422 || r.problemType(t) != "invalid_secret" {
+		t.Fatalf("a secret replaced by a key record: %d %s", r.status, r.body)
+	}
+	if r := f.do("PUT", "/v1/secrets/backup", f.admin, s3Secret); r.status != 422 || r.problemType(t) != "invalid_secret" {
+		t.Fatalf("a key record replaced by a secret: %d %s", r.status, r.body)
+	}
+	if _, err := f.srv.store.Update(context.Background(), "svc", func(*state.Secret) (*state.Secret, error) {
+		return &state.Secret{Name: "svc", Type: "tresor_service_login", Version: 1}, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for name, body := range map[string]string{"a login made a key record": keyRecord(k2048.PEM), "a login made a secret": s3Secret} {
+		if r := f.do("PUT", "/v1/secrets/svc", f.admin, body); r.status != 422 {
+			t.Fatalf("%s: %d %s", name, r.status, r.body)
+		}
+	}
 	// the console's shape names its keys, never shows them
 	shape := f.do("GET", "/admin/v1/secrets/backup/shape?values=1", f.admin, "")
 	if shape.status != 200 || strings.Contains(string(shape.body), "MII") || !strings.Contains(string(shape.body), `"redacted":true`) {

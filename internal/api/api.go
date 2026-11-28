@@ -56,6 +56,8 @@ type Server struct {
 	logins    loginCache        // what service logins got (spec 023), in this replica's memory
 	mintLimit mintLimiter       // the mints' token buckets (spec 039), in this replica's memory
 	keyParses unwrap.ParseCache // the keys the service reads, parsed (spec 039): a minute, in memory
+	// ekmAnswered is which version of an EKM key answered last, per key and thumbprint (spec 039, tresor specs/050)
+	ekmAnswered ekmMemory
 	// identities are dynamic.identities, made (spec 023): what a rule or a jwt_assertion login may use
 	identities map[string]login.Identity
 	material   *material.Resolver // references (ref+...): nil refuses them all
@@ -804,6 +806,11 @@ func (s *Server) upsert(w http.ResponseWriter, r *http.Request, name string, cre
 		}
 		next := *current
 		change(&next)
+		if ownType(current) != ownType(&next) { // tresor specs/050: a granted secret never becomes a key, nor a key servable
+			refused = &refusal{http.StatusUnprocessableEntity, "invalid_secret",
+				"a replace does not change a secret's type into or out of the service's own (tresor_service_login, tresor_unwrap_key)"}
+			return nil, errors.New("refused")
+		}
 		next.UpdatedAt = now
 		next.Version++
 		return &next, nil

@@ -47,7 +47,16 @@ func isUnwrapKey(sec *state.Secret) bool { return unwrap.IsType(sec.Type) }
 // on a read or a mint, never in material.
 func neverServed(sec *state.Secret) bool { return isLogin(sec) || isUnwrapKey(sec) }
 
-// errUnwrapKeyGrant: a key record is granted to no one - it is read by the service only, for a mint.
+// ownType is a secret's type when it is one of the service's own (a service login, a key record), else "": a
+// replace never moves a secret into or out of one (tresor specs/050).
+func ownType(sec *state.Secret) string {
+	if neverServed(sec) {
+		return strings.ToLower(sec.Type)
+	}
+	return ""
+}
+
+// errUnwrapKeyGrant:a key record is granted to no one - it is read by the service only, for a mint.
 const errUnwrapKeyGrant = "a tresor_unwrap_key is granted to no one: the service reads it for the secrets that " +
 	"reference it (mint+unwrap://key/<name>), whose use is granted"
 
@@ -234,6 +243,14 @@ func (s *Server) mintSecret(w http.ResponseWriter, r *http.Request) {
 	// the certificates: the context's thumbprint's (any case), or every one of the secret's in turn (tresor
 	// specs/050) - those of the input's size; told before any key is read (the causes the caller knows are told fast)
 	certs, err := unwrap.CertificatesOf(full.Params)
+	if err == nil && len(certs) == 0 && !parsed.Held() {
+		// an EKM key (an ASYMMETRIC KEY in Key Vault through SQL Server Connector, tresor specs/050): no
+		// certificate, the thumbprints SQL Server shows for it
+		if tps := unwrap.ThumbprintsOf(full.Params); len(tps) > 0 {
+			s.mintEKM(w, r, o, full, parsed, input, tps, m, refuseInput)
+			return
+		}
+	}
 	if err != nil || len(certs) == 0 { // the secret's values: a service stores what it is given
 		refuseInput("the secret names no certificate that reads")
 		return
@@ -402,7 +419,7 @@ func (s *Server) mintKMS(w http.ResponseWriter, r *http.Request, o *observation,
 			continue
 		}
 		value, err := unwrap.UnwrapWith(version.Public.Size(), input, func(ct []byte) ([]byte, error) {
-			out, err := src.Decrypt(r.Context(), kref, version.ID, ct)
+			out, err := src.Decrypt(r.Context(), kref, version.ID, ct, material.KeyAlgOAEP256)
 			if errors.Is(err, material.ErrKeyInput) {
 				return nil, unwrap.ErrInput // the vault's 400: the input's, told from no other cause
 			}
@@ -421,6 +438,137 @@ func (s *Server) mintKMS(w http.ResponseWriter, r *http.Request, o *observation,
 		return
 	}
 	refuseInput(last.Error())
+}
+
+// ekmTries bounds the versions an EKM mint tries, newest first.
+const ekmTries = 5
+
+// mintEKM is a mint with an EKM key (tresor specs/050): a key in Key Vault that SQL Server Connector wraps with,
+// named by a secret's thumbprints (SQL Server's, of no certificate: not the public key's). The thumbprint is the
+// context's (any case) among the secret's, or its one; the wrapped key as the backup stores it (not reversed) is
+// decrypted with RSA-OAEP (SHA-1) by the key's enabled versions of the input's size, the one that answered last
+// for the thumbprint first, then the newest - at most ekmTries - the PLAINTEXTKEYBLOB's check telling the right
+// one. OAEP only: a padding hint is the one 422.
+func (s *Server) mintEKM(w http.ResponseWriter, r *http.Request, o *observation, full *state.Secret, ref unwrap.Ref,
+	input []byte, tps []string, m mintRequest, refuseInput func(string)) {
+	if m.padding != unwrap.PaddingAny {
+		refuseInput("a padding asked of an EKM key (RSA-OAEP, SHA-1)")
+		return
+	}
+	tp := tps[0]
+	switch {
+	case m.hasThumbprint:
+		i := slices.IndexFunc(tps, func(t string) bool { return strings.EqualFold(t, m.thumbprint) })
+		if i < 0 {
+			refuseInput("the context's thumbprint is none of the secret's")
+			return
+		}
+		tp = tps[i]
+	case len(tps) > 1:
+		refuseInput("no thumbprint in the context, and the secret has several")
+		return
+	}
+	src, kref, err := unwrap.KMSKey(s.material, ref)
+	if err != nil {
+		s.log.Error("a stored operation cannot be served", "secret", full.Name, "error", "the reference "+err.Error())
+		problem(w, http.StatusInternalServerError, "service_error", "the operation's key is not admitted by the service's configuration")
+		return
+	}
+	bucket := "kms\x00" + strings.ToLower(kref.String()) + "\x00" + strings.ToUpper(tp)
+	if !s.rateLimited(w, r, o, bucket) {
+		return
+	}
+	tried := map[string]bool{}
+	for _, how := range []material.KeyRead{material.KeyCached, material.KeyOnMiss} {
+		versions, err := src.KeyVersions(r.Context(), kref, how)
+		if err != nil {
+			s.kmsFailed(w, r, o, full.Name, kref, err)
+			return
+		}
+		for _, v := range s.ekmOrder(bucket, versions, len(input)) {
+			if len(tried) >= ekmTries {
+				break
+			}
+			if tried[v.ID] {
+				continue
+			}
+			tried[v.ID] = true
+			value, err := unwrap.UnwrapAsGiven(v.Public.Size(), input, func(ct []byte) ([]byte, error) {
+				out, err := src.Decrypt(r.Context(), kref, v.ID, ct, material.KeyAlgOAEP)
+				if errors.Is(err, material.ErrKeyInput) {
+					return nil, unwrap.ErrInput // the vault's 400: the input's, told from no other cause
+				}
+				return out, err
+			})
+			switch {
+			case errors.Is(err, unwrap.ErrInput):
+				continue // not this version's: the next
+			case err != nil:
+				s.kmsFailed(w, r, o, full.Name, kref, err)
+				return
+			}
+			s.ekmAnswered.remember(bucket, v.ID)
+			o.event.Bits, o.event.Padding = v.Public.N.BitLen(), "oaep-sha1"
+			s.minted(w, r, o, value, tp)
+			return
+		}
+		if len(tried) >= ekmTries {
+			break
+		}
+	}
+	refuseInput("no version of the EKM key unwraps the input")
+}
+
+// ekmOrder are an EKM key's versions to try: usable now, of the input's size; the one that answered last for the
+// bucket first, then the newest.
+func (s *Server) ekmOrder(bucket string, versions []material.KeyVersion, size int) []material.KeyVersion {
+	now := s.now()
+	out := slices.DeleteFunc(slices.Clone(versions), func(v material.KeyVersion) bool {
+		return v.Public == nil || v.Public.Size() != size || !v.Usable(now)
+	})
+	last := s.ekmAnswered.last(bucket)
+	created := func(v material.KeyVersion) int64 {
+		if v.Created == nil {
+			return 0
+		}
+		return v.Created.UnixNano()
+	}
+	slices.SortStableFunc(out, func(a, b material.KeyVersion) int {
+		switch {
+		case a.ID == last && b.ID != last:
+			return -1
+		case b.ID == last && a.ID != last:
+			return 1
+		case created(a) > created(b):
+			return -1
+		case created(a) < created(b):
+			return 1
+		}
+		return 0
+	})
+	return out
+}
+
+// ekmMemory is which version of an EKM key answered last, per key and thumbprint: in this replica's memory,
+// bounded (past maxBuckets it starts again).
+type ekmMemory struct {
+	mu sync.Mutex
+	m  map[string]string
+}
+
+func (e *ekmMemory) last(bucket string) string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.m[bucket]
+}
+
+func (e *ekmMemory) remember(bucket, version string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.m == nil || len(e.m) >= maxBuckets {
+		e.m = map[string]string{}
+	}
+	e.m[bucket] = version
 }
 
 // kmsBucket is a KMS key version's rate bucket: the key, normalised (its source, vault and name in lower case, as

@@ -160,7 +160,15 @@ func operations(ctx context.Context, keys *unwrap.Reader, r *material.Resolver, 
 			cancel()
 			kmsKeys[k] = got
 		}
-		if err = got.err; err == nil {
+		certs, _ := unwrap.CertificatesOf(sec.Params)
+		switch {
+		case got.err != nil:
+			err = got.err
+		case len(certs) == 0 && len(unwrap.ThumbprintsOf(sec.Params)) > 0: // an EKM key's: by its thumbprints
+			if len(got.versions) == 0 {
+				err = fmt.Errorf("%s has no enabled version", kref)
+			}
+		default:
 			err = unwrap.CheckKMSCertificates(sec.Params, kref, got.versions)
 		}
 		if err != nil {

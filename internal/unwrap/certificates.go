@@ -136,6 +136,24 @@ func CertificatesOf(params map[string]json.RawMessage) ([][]byte, error) {
 	return out, nil
 }
 
+// ThumbprintsOf are the thumbprints a secret names - `thumbprint` and `thumbprints`, upper-case, each once: an EKM
+// key's (an ASYMMETRIC KEY in Key Vault, tresor specs/050), which no certificate gives.
+func ThumbprintsOf(params map[string]json.RawMessage) []string {
+	var out []string
+	for _, name := range []string{SecretThumbprint, SecretThumbprints} {
+		tps, _, err := tpsOf(params, name)
+		if err != nil {
+			continue
+		}
+		for _, tp := range tps {
+			if tp != "" && !slices.Contains(out, tp) {
+				out = append(out, tp)
+			}
+		}
+	}
+	return out
+}
+
 // CheckSecretBy checks a secret whose param unwraps with a key - held says it serves a certificate (a held key's by
 // its public key, a KMS's versions by theirs) - for the references check (an operator's: a write checks no value);
 // key names it in the finding. The secret names at least one certificate, each one served; a thumbprint is its

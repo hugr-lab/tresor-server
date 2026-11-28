@@ -224,6 +224,16 @@ func Unwrap(priv *rsa.PrivateKey, wrapped []byte, padding Padding) ([]byte, Padd
 // that does not decrypt - any other error of its own is returned as it is (not the input's: the KMS's). What it
 // decrypts is checked as a PLAINTEXTKEYBLOB exactly as Unwrap's.
 func UnwrapWith(size int, wrapped []byte, decrypt func(ct []byte) ([]byte, error)) ([]byte, error) {
+	return unwrapWith(size, wrapped, true, decrypt)
+}
+
+// UnwrapAsGiven is UnwrapWith for an EKM key's wrapped key (SQL Server Connector, tresor specs/050): the bytes as
+// the backup stores them are the ciphertext, not reversed.
+func UnwrapAsGiven(size int, wrapped []byte, decrypt func(ct []byte) ([]byte, error)) ([]byte, error) {
+	return unwrapWith(size, wrapped, false, decrypt)
+}
+
+func unwrapWith(size int, wrapped []byte, reverse bool, decrypt func(ct []byte) ([]byte, error)) ([]byte, error) {
 	if len(wrapped) == 0 || len(wrapped) > MaxInput {
 		return nil, fmt.Errorf("%w: its size", ErrInput)
 	}
@@ -232,7 +242,11 @@ func UnwrapWith(size int, wrapped []byte, decrypt func(ct []byte) ([]byte, error
 	}
 	ct := make([]byte, len(wrapped))
 	for i, b := range wrapped {
-		ct[len(ct)-1-i] = b
+		if reverse {
+			ct[len(ct)-1-i] = b
+		} else {
+			ct[i] = b
+		}
 	}
 	blob, err := decrypt(ct)
 	if errors.Is(err, ErrInput) {
