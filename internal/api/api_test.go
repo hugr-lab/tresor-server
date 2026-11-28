@@ -108,7 +108,7 @@ func (r reply) json(t *testing.T) map[string]any {
 func (r reply) problemType(t *testing.T) string {
 	t.Helper()
 	if r.header.Get("Content-Type") != "application/problem+json" {
-		t.Fatalf("not a problem: %d %s", r.status, r.body)
+		t.Fatalf("not a problem: %d (%d bytes: a body that may hold material is never printed)", r.status, len(r.body))
 	}
 	return r.json(t)["type"].(string)
 }

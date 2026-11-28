@@ -98,13 +98,17 @@ func TestLiveMintEKM(t *testing.T) {
 		f.srv.mintLimit = mintLimiter{}
 		r := f.do("POST", "/v1/secrets/ekm-"+v.KVKey+"/mint", f.alice, mintBodyOf("unwrap", v.Wrapped, v.Thumbprint))
 		value, _ := r.json(t)["value"].(string)
-		step("mint "+v.File+" ("+v.Layer+", "+v.KVKey+")", r.status == 200 && wellFormed(value), r.status, r.problemType(t))
+		problem := "" // a success's body holds the value: never printed, so its problem type only on a failure
+		if r.status != 200 {
+			problem = r.problemType(t)
+		}
+		step("mint "+v.File+" ("+v.Layer+", "+v.KVKey+")", r.status == 200 && wellFormed(value), r.status, problem)
 		values = append(values, value)
 		// the same wrapped key reversed (as a certificate's would be): the one 422
 		b, _ := base64.StdEncoding.DecodeString(v.Wrapped)
 		r = f.do("POST", "/v1/secrets/ekm-"+v.KVKey+"/mint", f.alice, mintBodyOf("unwrap",
 			base64.StdEncoding.EncodeToString(reversedBytes(b)), v.Thumbprint))
-		step("  reversed: the one 422", r.status == 422 && r.problemType(t) == "invalid_input", r.status)
+		step("  reversed: the one 422", r.status == 422 && r.problemType(t) == "invalid_input", r.status) // never a 200 printed: problemType only reached on a 422
 	}
 	for _, v := range doc.Vectors {
 		if strings.Contains(f.logs.String(), v.Wrapped) {
