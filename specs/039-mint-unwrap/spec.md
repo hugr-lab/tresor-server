@@ -37,11 +37,36 @@ checked at a write for what its references require, never by its values.
 
 ## Design
 
+### Who may write a reference (the owner's choice)
+
+**Who may write a reference.** A secret holding a reference (`ref+…`) or a `mint+…` value is written only by an
+administrator: create, update, delete and grant are administrators' verbs, and a grant gives only `use`. So an
+administrator of this service is trusted with whatever the service may read from its sources. Keep the allowlists
+and the rights of the service's identity in each vault narrow. The owner chose this over "unwrap-only" paths of their own:
+no such configuration.
+
+### The protocol after specs/050
+
+- A computed param has **any name** (a backup key: `private_key = 'mint+unwrap://key/<name>'`); its value, a string
+  or a typed `VARCHAR`, is the reference to its operation. The material serves it as stored, whatever its name.
+- The mint is `{param, operation, input, context}`: the param's stored value must be `mint+<operation>://…` for an
+  operation this version serves (`unwrap`), else `404`; no `operation` is the one `422`.
+- A write checks every param holding a `mint+unwrap://` value as a reference, and refuses an escaped literal served
+  as `mint+unwrap://…` (`mint++unwrap://…`): the service's own syntax.
+- A read and a mint judge the record as read with its material: written anew as a key record, or without the
+  caller's `use`, between the descriptor's read and the material's, it is not served.
+- A key record's type at a reference's write is read from its descriptor, never unsealed.
+- An EKM mint takes a token of the key's bucket for every vault call.
+- The audit names the context's keys; values only for `thumbprint` and `padding`.
+- The service refuses to start under `GODEBUG=fips140=only` (v1.5, keys under 2048 bits, OAEP with SHA-1).
+- A `ref+` key cannot name the service's own secrets: they are outside every allowlist (the configuration refuses
+  a `state.password_ref` an allowlist admits), and its signing keys are files or KMS keys `azkv/` refuses.
+
 ### Where the key is: the reference
 
-`unwrap: "mint+unwrap://<where>"` is an **operation**: a param is computed when its value is the reference to the
-operation of its own name (`mint+unwrap://…` for `unwrap`, tresor specs/050). The material serves it as stored (the
-reference, never a key; no `operations` list, no marker), and a mint on any other param is `404`:
+A computed param, of any name (a backup key's `private_key`), holds `mint+unwrap://<where>`: the reference to
+the operation that computes it (tresor specs/050). The material serves it as stored (the reference, never a key; no
+`operations` list, no marker), and a mint naming another param or operation is `404`:
 
 | Reference | The key | Decrypted |
 | --- | --- | --- |

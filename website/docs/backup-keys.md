@@ -18,7 +18,7 @@ DuckDB (mssql) --- POST /v1/secrets/restore/mint {param: unwrap, input: <wrapped
 The service is a store of secrets. It knows no secret type and checks no value of a consumer's secret by its
 content. The key is where a reference says, written like any secret, with no command or import of its own:
 
-| The secret's `unwrap` | The private key | Decrypted | SQL Server |
+| The computed param's value | The private key | Decrypted | SQL Server |
 | --- | --- | --- | --- |
 | `mint+unwrap://key/<name>` | a [key record](#a-key-record-tresor_unwrap_key) of this service, `tresor_unwrap_key` | here: OAEP, then PKCS#1 v1.5 | 2017-2025 |
 | `mint+unwrap://ref+<source>://…` | [a secret in your vault](#a-key-in-your-vault-mintunwrapref) (Key Vault, OpenBao, AWS, GCP, Kubernetes), read at each mint | here: OAEP, then PKCS#1 v1.5 | 2017-2025 |
@@ -48,8 +48,9 @@ it.
 
 ## A key record: `tresor_unwrap_key`
 
-A secret of the service's own type `tresor_unwrap_key` holds the private keys in its one param, `keys`: a PEM, or a
-list of them (`VARCHAR` or `VARCHAR[]`), each also allowed to be a `ref+` reference to one. Like a service login
+A secret of the service's own type `tresor_unwrap_key` holds the private keys in its one param, `keys`: one
+`VARCHAR` - a PEM, several PEM blocks one after another, base64 DER, or a `ref+` reference to one (tresor's DuckDB
+type sends this) - or a `VARCHAR[]` of such values. Like a service login
 (`tresor_service_login`), it is **never served**. It is not listed, a read of its material is `404`, and a grant on
 it is refused (`422`). Only the service reads it, for the secrets that reference it. A replace never changes a
 secret's type into or out of `tresor_unwrap_key` (`422`): a granted secret never becomes a key record that keeps its
@@ -60,9 +61,12 @@ An administrator writes it with an ordinary `PUT`, `CREATE PERSISTENT SECRET …
 ```sql
 CREATE PERSISTENT SECRET sql_backup_keys IN corp (
   TYPE tresor_unwrap_key,
-  KEYS ['-----BEGIN PRIVATE KEY-----
+  KEYS '-----BEGIN PRIVATE KEY-----
 MIIG/QIBADANBgkqhkiG9w0BAQEFAASCBucwggbjAgEAAoIBgQ…
------END PRIVATE KEY-----', 'ref+azkv://corp-vault/sql-backup-2019']
+-----END PRIVATE KEY-----
+-----BEGIN PRIVATE KEY-----
+MIIE/gIBADANBgkqhkiG9w0BAQEFAASCBOgwggTkAgEAAoIBAQ…
+-----END PRIVATE KEY-----'                     -- one value: the keys one after another (or KEYS 'ref+azkv://…')
 );
 ```
 
@@ -80,7 +84,7 @@ EOF
   within its source's allowlist at the write. It is read, and so checked, at each mint: a value that is no key, or a
   key outside 1024-4096 bits, is then `500 service_error`, with the reason in the service's log.
 - A key record holds `keys` only, and no operation.
-- `CREATE PERSISTENT SECRET … KEYS [...]` passes the PEM through the administrator's DuckDB once, as any secret
+- `CREATE PERSISTENT SECRET … KEYS '…'` passes the PEM through the administrator's DuckDB once, as any secret
   they create. Where that is unwanted, write a `ref+` reference (the key stays in your vault), or use the console
   or the `PUT`.
 
@@ -99,7 +103,7 @@ aws secretsmanager create-secret --name sql/backup-key --secret-string file://ba
 CREATE PERSISTENT SECRET restore_sales IN corp (
   TYPE mssql_backup_key,
   SCOPE 'mssql_backup://backups/sales',
-  unwrap 'mint+unwrap://ref+azkv://corp-vault/sql-backup-key',   -- or ref+vault://secret/sql/backup#key_pem, ref+aws://…
+  private_key 'mint+unwrap://ref+azkv://corp-vault/sql-backup-key',   -- or ref+vault://secret/sql/backup#key_pem, ref+aws://…
   certificates ['MIIDazCCAlOgAwIBAgI…'],
   thumbprints ['9C82C6069FDE173E437E9EDD304DC6F4111246EF']
 );
@@ -119,20 +123,23 @@ An administrator writes the secret that mssql reads, naming the key and the cert
 CREATE PERSISTENT SECRET restore_sales IN corp (
   TYPE mssql_backup_key,
   SCOPE 'mssql_backup://backups/sales',
-  unwrap 'mint+unwrap://key/sql_backup_keys',
+  private_key 'mint+unwrap://key/sql_backup_keys',
   certificates ['MIIDazCCAlOgAwIBAgI…', 'MIIEbjCCAtagAwIBAgI…'],   -- base64 DER
   thumbprints ['9C82C6069FDE173E437E9EDD304DC6F4111246EF', '0F77E08D6880342520D92875966594232846F9B6']
 );
 GRANT … -- use, to the narrow role that restores backups
 ```
 
-- `unwrap` is an **operation**: a param is computed when its value is the reference to the operation of its own
-  name (`mint+unwrap://…` for `unwrap`). The material serves it as stored, the reference and never a key; tresor
-  computes it by a mint.
+- `private_key` is **computed**: a param of any name is, when its value (a string, or a `VARCHAR`) is the
+  reference to its operation, `mint+unwrap://…`. The material serves it as stored, the reference and never a key;
+  tresor computes it by a mint that names the param and the operation. A literal that would be served as a string
+  reading `mint+unwrap://` (the generators' escape `mint++unwrap://…`) is refused at the write: that is the
+  service's own syntax.
 - **At the write the service checks the reference, and only that**:
   - `key/<name>`: a `tresor_unwrap_key` of that name, on which the **writer holds `update`** (tresor specs/050).
-    Otherwise anyone allowed to create a secret could compute with a key they cannot manage. A server acting for an
-    administrator under a grant passes only when its policy gives it `update`.
+    Otherwise anyone allowed to create a secret could compute with a key they cannot manage. The check is the
+    policy's verbs - an administrator's, or those the policy lets a server pass on under a grant - not verbs of the
+    record's own: a server acting for an administrator passes only when its policy gives it `update`.
   - `ref+…`: a source configured for it, within its allowlist.
   - `azkv/…`: the source and its keys' allowlist ([below](#in-azure-key-vault)).
   - Another KMS's reference (`mint+unwrap://aws/…`, `gcp/…`, `vault/…`) is refused by this version ("not served by
@@ -147,17 +154,27 @@ GRANT … -- use, to the narrow role that restores backups
 
 ## The mint
 
-`POST /v1/secrets/{name}/mint` `{"param": "unwrap", "input": "<base64>", "context": {"thumbprint": "9C82…"}}`:
+`POST /v1/secrets/{name}/mint`:
+
+```json
+{"param": "private_key", "operation": "unwrap", "input": "<base64>", "context": {"thumbprint": "9C82…"}}
+```
+
 
 1. **Who.** The caller holds `use` on the secret, as for a read. Under a delegation grant, that is the server's own
    grants, and both identities are audited. A secret it cannot see is `404`; one it sees with no `use` is `403
-   no_verb` (under a grant `actor_not_allowed`); a param that is no operation is `404`. The key record needs
-   no grant: the service reads it itself.
+   no_verb` (under a grant `actor_not_allowed`). A param whose stored value is not `mint+<operation>://…` for the
+   operation the request names (`unwrap`: the one this version serves) is `404`; a request with no `operation` is
+   the one `422`. The record is judged as read with its material: deleted and written anew between the reads (as a
+   key record, or without the caller's `use`), it is not served. The key record needs no grant: the service reads
+   it itself.
 2. **Rate.** A token bucket per caller and secret. Under a delegation grant it is **the server's**, which all the
    users it acts for share (K users are not K bursts). A second bucket per key and certificate collects every
    caller's mints. Each has [`mint.burst`, `mint.per_second`](configuration.md#mint) (64 and 8/s by default, a
    striped backup's files at once). Past either: `429 rate_limited` with `Retry-After`. The buckets are in each
-   replica's memory, so the limits are **per replica**.
+   replica's memory, so the limits are **per replica**. The key's bucket is shared by every caller, so one holder
+   of `use` can drain it for all: a limit of the key, by design. Which certificates a key record lacks shows in a
+   failure's time (no decryption is tried for them): that is the configuration's, not a secret.
 3. **The certificate.** `context.thumbprint` (any case) chooses one of the secret's certificates. With none, each
    certificate whose key has the input's size is tried in turn.
 4. **The unwrap.** The input is the wrapped key as the backup stores it (CryptoAPI's little-endian): base64
@@ -197,7 +214,7 @@ parts. (A key SQL Server Connector keeps there for EKM is [below](#ekm-an-asymme
 CREATE PERSISTENT SECRET restore_sales IN corp (
   TYPE mssql_backup_key,
   SCOPE 'mssql_backup://backups/sales',
-  unwrap 'mint+unwrap://azkv/corp-vault/sql-backup',   -- the key, every version of it: no version here
+  private_key 'mint+unwrap://azkv/corp-vault/sql-backup',   -- the key, every version of it: no version here
   certificates ['MIIDazCCAlOgAwIBAgI…', 'MIIEbjCCAtagAwIBAgI…'],
   thumbprints ['9C82C6069FDE173E437E9EDD304DC6F4111246EF', '0F77E08D6880342520D92875966594232846F9B6']
 );
@@ -296,7 +313,7 @@ Server shows for it (`SELECT thumbprint FROM sys.asymmetric_keys`), which is not
 CREATE PERSISTENT SECRET restore_ekm IN corp (
   TYPE mssql_backup_key,
   SCOPE 'mssql_backup://backups/ekm',
-  unwrap 'mint+unwrap://azkv/corp-vault/ekm-rsa2048',   -- the Connector's key: every version
+  private_key 'mint+unwrap://azkv/corp-vault/ekm-rsa2048',   -- the Connector's key: every version
   thumbprints ['33F0C71AEB8DA5C8BC7716E8C28616109DB930C8']  -- as sys.asymmetric_keys shows it; no certificates
 );
 ```
@@ -308,8 +325,9 @@ CREATE PERSISTENT SECRET restore_ekm IN corp (
   which is the Connector's padding. The result is the same 44-byte `PLAINTEXTKEYBLOB`, checked the same way. A
   `context.padding` is the one `422`.
 - The key's enabled versions of the input's size are tried: the one that answered last for that thumbprint first,
-  then the newest, at most five. The blob's check tells the right one. The allowlist (`allow[].keys`), the role and
-  the vault's answers are a certificate key's ([above](#in-azure-key-vault)).
+  then the newest, at most five. The blob's check tells the right one. Every call to the vault costs one token of
+  the key's bucket, so a failing mint costs as many tokens as versions it tried. The allowlist (`allow[].keys`), the
+  role and the vault's answers are a certificate key's ([above](#in-azure-key-vault)).
 
 ## Rotation
 
@@ -334,7 +352,7 @@ serve: no such key record, a reference outside the allowlist, a key that does no
 
 A secret may instead hold the certificate and its private key as ordinary params (`certificate`, `private_key`,
 `password`, the last two redacted, each a value or a `ref+` reference): mssql then unwraps locally. The service
-needs nothing for it. Mode A (`unwrap`, above) is the stronger one: in mode B the key reaches the DuckDB process's
+needs nothing for it. Mode A (a computed param, above) is the stronger one: in mode B the key reaches the DuckDB process's
 memory.
 
 ## Security
@@ -348,3 +366,13 @@ memory.
   keys are sealed under the KEK like every value at rest ([Encryption](encryption.md)); a backup of the store holds
   them sealed. A key in Key Vault never leaves it.
 - Fail closed: a key that does not read is an error, never a fallback.
+- A `ref+` key is within its source's allowlist, and the service's own secrets are outside every allowlist (the
+  configuration refuses a `state.password_ref` an allowlist admits); its signing keys are files or KMS keys, which
+  `mint+unwrap://azkv/` refuses ([above](#in-azure-key-vault)).
+- The service refuses to start under `GODEBUG=fips140=only`: FIPS 140-3 mode refuses PKCS#1 v1.5 decryption, RSA
+  keys under 2048 bits and RSA-OAEP with SHA-1, which the unwrap needs.
+
+**Who may write a reference.** A secret holding a reference (`ref+…`) or a `mint+…` value is written only by an
+administrator: create, update, delete and grant are administrators' verbs, and a grant gives only `use`. So an
+administrator of this service is trusted with whatever the service may read from its sources. Keep the allowlists
+and the rights of the service's identity in each vault narrow.

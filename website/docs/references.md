@@ -198,3 +198,10 @@ state:
   allowlisted namespace or vault (External Secrets, say) is readable there.
 - The service needs `get` on that one Secret (the chart grants it by name), or *Key Vault Secrets User* on
   that one secret.
+
+## Who may write a reference
+
+**Who may write a reference.** A secret holding a reference (`ref+…`) or a `mint+…` value is written only by an
+administrator: create, update, delete and grant are administrators' verbs, and a grant gives only `use`. So an
+administrator of this service is trusted with whatever the service may read from its sources. Keep the allowlists
+and the rights of the service's identity in each vault narrow.

@@ -233,7 +233,10 @@ Nothing else: no migration of the Kubernetes store, no CRD changed, no setting r
   prefixes an unwrap may use. An entry without `keys` admits no key: an allowlist written for `ref+azkv://` secrets
   does not open its vault's keys to an unwrap. The service's own KEK and signing keys are never admitted.
 - **A security fix**: go.opentelemetry.io/otel 1.47.0 (GO-2026-6974). Upgrade.
-- tresor's conformance suite now runs at tresor `f6cbfd0` (main after its specs/048, with `mint.test`).
+- tresor's conformance suite now runs at tresor `ced333f` (its specs/050 branch, with `mint.test` and
+  `mint_v15.test` on every store).
+- **The service refuses to start under `GODEBUG=fips140=only`**: the unwrap needs PKCS#1 v1.5, RSA keys under 2048
+  bits and RSA-OAEP with SHA-1, which FIPS 140-3 mode refuses ([SQL Server backup keys](../backup-keys.md#security)).
 
 ## Check
 
