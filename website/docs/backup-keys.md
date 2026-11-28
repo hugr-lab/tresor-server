@@ -231,7 +231,7 @@ CREATE PERSISTENT SECRET restore_sales IN corp (
   each enabled one's public key (an RSA or RSA-HSM key allowed `unwrapKey` or `decrypt`). A version serves the
   secret only when its public key is one of the secret's certificates' (never "the latest"), and only within its
   dates (not before, expires: checked at each use). The list is kept for 5 minutes. A certificate with no version in
-  it reads it again (a version imported since), at most once every 30 seconds per key whatever the mints, one read
+  it reads it again (a version imported since), at most once every 30 seconds per key whatever the mints (so a version imported in a rotation serves within 30 seconds; nothing reads the vault at a write), one read
   at a time; a read that failed is answered so for 5 seconds. A certificate no version holds is the mint's `422`.
 
 ### Importing the key

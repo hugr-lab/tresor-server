@@ -20,6 +20,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/hugr-lab/tresor-server/internal/azure"
 	"github.com/hugr-lab/tresor-server/internal/material"
@@ -116,8 +117,11 @@ func TestLiveMintAzureKeyVault(t *testing.T) {
 	step("a new version imported ("+rotated.Certificate+")", cmd.Run() == nil)
 	r = f.do("PUT", "/v1/secrets/restore", f.admin, backupSecret(ref, []string{cert(enc), cert(tde), cert(rotated)},
 		[]string{enc.Thumbprint, tde.Thumbprint, rotated.Thumbprint}))
-	step("the secret with the new certificate: its version read on the miss", r.status == 200, r.status, string(r.body))
-	step("mint "+rotated.Name+" (the new version)", mint(rotated))
+	step("the secret with the new certificate written (no vault call at write)", r.status == 200, r.status)
+	// the key's versions are read again on a miss at most once every 30 s: a version imported just after a read
+	// serves from the next window - the documented lag of a rotation
+	time.Sleep(31 * time.Second)
+	step("mint "+rotated.Name+" (the new version, read on the miss)", mint(rotated))
 	step("mint "+enc.Name+" after the rotation", mint(enc))
 	step("mint "+tde.Name+" after the rotation", mint(tde))
 	for _, v := range []liveVector{enc, tde, rotated} {
