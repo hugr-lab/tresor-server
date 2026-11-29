@@ -214,11 +214,12 @@ Nothing else: no migration of the Kubernetes store, no CRD changed, no setting r
 - **An issuer's keys are read again when they change**: a key an issuer stops publishing stops verifying within a
   readiness check (30 s), not at the next restart. The recipes' defaults are v0.8.5.
 
-### Upgrading to the next release (spec 039; unreleased)
+### Upgrading to 0.9.0 (spec 039)
 
 - **Nothing to migrate**; nothing changes until set. **New**: SQL Server backup keys whose private key never
   reaches a DuckDB ([SQL Server backup keys](../backup-keys.md)) - tresor's computed parameters (its specs/048 and
-  050): `POST /v1/secrets/{name}/mint`, `capabilities.mint`, the `unwrap` param served as stored. The key is a secret like any,
+  050): `POST /v1/secrets/{name}/mint` (`{param, operation, input, context}`), `capabilities.mint`; a param of any name
+  holding a `mint+unwrap://` reference is served as stored, and computed by the service. It needs **tresor 0.2.0**. The key is a secret like any,
   written by an administrator: a key record of the service's own type `tresor_unwrap_key`
   (`mint+unwrap://key/<name>`, never served, as a service login), a secret in a vault
   (`mint+unwrap://ref+<source>://…`), or a key in Azure Key Vault (`mint+unwrap://azkv/<vault>/<key>`, OAEP only).
@@ -233,8 +234,8 @@ Nothing else: no migration of the Kubernetes store, no CRD changed, no setting r
   prefixes an unwrap may use. An entry without `keys` admits no key: an allowlist written for `ref+azkv://` secrets
   does not open its vault's keys to an unwrap. The service's own KEK and signing keys are never admitted.
 - **A security fix**: go.opentelemetry.io/otel 1.47.0 (GO-2026-6974). Upgrade.
-- tresor's conformance suite now runs at tresor `ced333f` (its specs/050 branch, with `mint.test` and
-  `mint_v15.test` on every store).
+- tresor's conformance suite now runs at tresor `86406d3` (its main with specs/050, released as tresor 0.2.0),
+  with `mint.test` and `mint_v15.test` on every store. The recipes' defaults are v0.9.0.
 - **The service refuses to start under `GODEBUG=fips140=only`**: the unwrap needs PKCS#1 v1.5, RSA keys under 2048
   bits and RSA-OAEP with SHA-1, which FIPS 140-3 mode refuses ([SQL Server backup keys](../backup-keys.md#security)).
 
