@@ -52,4 +52,4 @@ Research lives in the local, gitignored `design/` folder.
 | [036](036-quickstart/spec.md) | a quickstart (the demo, your own IdP) and a README that says what it is | implemented |
 | [037](037-console-guide/spec.md) | the console in the docs, with screenshots | implemented |
 | [038](038-spire-issuer/spec.md) | SPIFFE workloads: SPIRE as an issuer, roles by the SPIFFE ID (role_rules) | implemented |
-| [039](039-mint-unwrap/spec.md) | SQL Server backup keys unwrapped by a mint: the key by reference (a tresor_unwrap_key, a vault, Key Vault), never in a DuckDB | in progress |
+| [039](039-mint-unwrap/spec.md) | SQL Server backup keys unwrapped by a mint: the key by reference (a tresor_unwrap_key, a vault, Key Vault), never in a DuckDB | implemented |

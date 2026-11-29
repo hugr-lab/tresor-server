@@ -1,8 +1,9 @@
 # Spec 039: a key that never reaches a DuckDB - SQL Server backup keys unwrapped by a mint
 
-- **Status**: in progress - Azure Key Vault (phase 2) in main, unreleased; the keys by reference, PKCS#1 v1.5 and
-  RSA 1024 (tresor specs/050, in tresor's main at 86406d3) on this branch; the end-to-end acceptance with mssql before a release; phases
-  3-5 (AWS KMS, GCP Cloud KMS, OpenBao / Vault Transit) to come
+- **Status**: implemented in 0.9.0 - keys by reference (a tresor_unwrap_key record, a vault, Azure Key Vault and
+  EKM), PKCS#1 v1.5 and RSA 1024 (tresor specs/050); the acceptance with mssql passed 2026-11-29 (SQL Server
+  2019/2022/2025, 6 modes x 301 reads, EKM 9/9, the negatives). To come: AWS KMS, GCP Cloud KMS, OpenBao / Vault
+  Transit as KMS keys
 - **Date**: 2026-11-28
 - **Author**: hugr lab
 - **With**: tresor specs/048 (the protocol: `capabilities.mint`, `POST /v1/secrets/{name}/mint`, operations) and

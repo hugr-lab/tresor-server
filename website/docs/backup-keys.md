@@ -10,8 +10,11 @@ sends the backup's wrapped content key (at most 512 bytes), the service unwraps 
 `PLAINTEXTKEYBLOB`, the key of that one backup. Every unwrap needs `use` on the secret, and is rate-limited and
 audited (spec 039; the protocol's side is tresor's specs 048 and 050, `capabilities.mint`).
 
+It needs **tresor 0.2.0** or later in the DuckDB (computed parameters) and mssql with `secret_compute`
+(duckdb-ext-common 0.17.0); with an older tresor the secret is fetched as before and mssql reads no computed key.
+
 ```
-DuckDB (mssql) --- POST /v1/secrets/restore/mint {param: unwrap, input: <wrapped key>, context: {thumbprint}} ---> tresor-server
+DuckDB (mssql) --- POST /v1/secrets/restore/mint {param: private_key, operation: unwrap, input: <wrapped key>, context: {thumbprint}} ---> tresor-server
                <-- {value: <PLAINTEXTKEYBLOB>, cache_ttl} --------------------------------------------------------- (the RSA key: read by the service, or in Key Vault)
 ```
 
