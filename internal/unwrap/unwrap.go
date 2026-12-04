@@ -11,6 +11,7 @@ import (
 	"crypto/rsa"
 	"crypto/sha1"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
@@ -157,11 +158,11 @@ func Thumbprint(der []byte) string {
 var ErrInput = errors.New("the input does not unwrap")
 
 // the PLAINTEXTKEYBLOB's algorithms and their key lengths
-var keyLengths = map[uint32]uint32{
-	0x660E: 16, // CALG_AES_128
-	0x660F: 24, // CALG_AES_192
-	0x6610: 32, // CALG_AES_256
-	0x6603: 24, // CALG_3DES
+var keyLengths = []struct{ alg, size uint32 }{
+	{0x660E, 16}, // CALG_AES_128
+	{0x660F, 24}, // CALG_AES_192
+	{0x6610, 32}, // CALG_AES_256
+	{0x6603, 24}, // CALG_3DES
 }
 
 // blobSize is a PLAINTEXTKEYBLOB's, as SQL Server writes it whatever the key's length - and the v1.5 decoy's.
@@ -285,18 +286,30 @@ func unwrapWith(size int, wrapped []byte, reverse bool, decrypt func(ct []byte) 
 
 // plaintextKeyBlob checks a PLAINTEXTKEYBLOB (tresor specs/048, unwrap): a 12-byte header - bType 0x08, bVersion
 // 0x02, reserved 0, a known aiKeyAlg, dwKeySize its key's length - the key's bytes present, and what follows them
-// zeros up to SQL Server's 44 bytes. It is answered as decrypted.
+// zeros up to SQL Server's 44 bytes. It is answered as decrypted. In constant time over the decrypted bytes
+// (crypto/subtle, as tresor's reference server): every field and every byte is looked at whatever an earlier one
+// held, so the check's time tells nothing of a plaintext - only its length, which is OAEP's answer or v1.5's
+// fixed 44.
 func plaintextKeyBlob(b []byte) bool {
-	if len(b) < 12 || len(b) > blobSize || b[0] != 0x08 || b[1] != 0x02 || b[2] != 0 || b[3] != 0 {
+	if len(b) < 12 || len(b) > blobSize {
 		return false
 	}
-	want, ok := keyLengths[binary.LittleEndian.Uint32(b[4:8])]
-	if !ok || binary.LittleEndian.Uint32(b[8:12]) != want || len(b) < 12+int(want) {
-		return false
+	ok := subtle.ConstantTimeByteEq(b[0], 0x08) & subtle.ConstantTimeByteEq(b[1], 0x02) &
+		subtle.ConstantTimeByteEq(b[2], 0) & subtle.ConstantTimeByteEq(b[3], 0)
+	alg, size := binary.LittleEndian.Uint32(b[4:8]), binary.LittleEndian.Uint32(b[8:12])
+	known, want := 0, 0 // the algorithm's key length, selected without a branch; 0 when none
+	for _, k := range keyLengths {
+		eq := subtle.ConstantTimeCompare(u32(alg), u32(k.alg)) & subtle.ConstantTimeCompare(u32(size), u32(k.size))
+		known |= eq
+		want = subtle.ConstantTimeSelect(eq, int(k.size), want)
 	}
-	pad := byte(0)
-	for _, c := range b[12+want:] {
-		pad |= c
+	ok &= known & subtle.ConstantTimeLessOrEq(12+want, len(b))
+	pad := 0 // a byte past the key that is not zero
+	for i := 12; i < len(b); i++ {
+		pad |= subtle.ConstantTimeLessOrEq(12+want, i) & (1 ^ subtle.ConstantTimeByteEq(b[i], 0))
 	}
-	return pad == 0
+	return ok&(1^pad) == 1
 }
+
+// u32 is a little-endian uint32's bytes, for a comparison in constant time.
+func u32(v uint32) []byte { return binary.LittleEndian.AppendUint32(nil, v) }

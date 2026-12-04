@@ -17,7 +17,7 @@ import (
 
 // ekmSecret is an EKM key's secret: the key in Key Vault, the thumbprints SQL Server shows - no certificate
 func ekmSecret(ref string, thumbprints ...string) string {
-	body, _ := json.Marshal(map[string]any{"type": "mssql_backup_key", "provider": "config", "scope": []string{"mssql_backup://"},
+	body, _ := json.Marshal(map[string]any{"type": "mssql_backup_key", "provider": "config", "scope": []string{"az://backups/ekm/"},
 		"params": map[string]any{"unwrap": ref, "thumbprints": map[string]any{"type": "VARCHAR[]", "value": thumbprints}}})
 	return string(body)
 }
