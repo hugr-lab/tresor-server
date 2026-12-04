@@ -239,6 +239,13 @@ Nothing else: no migration of the Kubernetes store, no CRD changed, no setting r
 - **The service refuses to start under `GODEBUG=fips140=only`**: the unwrap needs PKCS#1 v1.5, RSA keys under 2048
   bits and RSA-OAEP with SHA-1, which FIPS 140-3 mode refuses ([SQL Server backup keys](../backup-keys.md#security)).
 
+### Upgrading to 0.9.1
+
+- **Nothing to migrate**; no setting changes. The unwrap's `PLAINTEXTKEYBLOB` check runs in constant time
+  (`crypto/subtle`): its time tells nothing of a decrypted plaintext. [SQL Server backup keys](../backup-keys.md)'
+  examples give the secret's scope as mssql matches it, the backups' path prefix (`az://backups/sales/`). The
+  recipes' defaults are v0.9.1.
+
 ## Check
 
 - Every replica ready, on the new version: the console's Service screen names it.
