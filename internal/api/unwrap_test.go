@@ -143,7 +143,7 @@ func backupSecret(ref string, certs, thumbprints []string) string {
 		params["thumbprints"] = map[string]any{"type": "VARCHAR[]", "value": thumbprints}
 	}
 	body, _ := json.Marshal(map[string]any{"type": "mssql_backup_key", "provider": "config",
-		"scope": []string{"mssql_backup://"}, "params": params})
+		"scope": []string{"az://backups/"}, "params": params})
 	return string(body)
 }
 

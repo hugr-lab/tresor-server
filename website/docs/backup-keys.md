@@ -105,7 +105,7 @@ aws secretsmanager create-secret --name sql/backup-key --secret-string file://ba
 ```sql
 CREATE PERSISTENT SECRET restore_sales IN corp (
   TYPE mssql_backup_key,
-  SCOPE 'mssql_backup://backups/sales',
+  SCOPE 'az://backups/sales/',        -- the backups' path prefix, as mssql matches it
   private_key 'mint+unwrap://ref+azkv://corp-vault/sql-backup-key',   -- or ref+vault://secret/sql/backup#key_pem, ref+aws://…
   certificates ['MIIDazCCAlOgAwIBAgI…'],
   thumbprints ['9C82C6069FDE173E437E9EDD304DC6F4111246EF']
@@ -125,7 +125,7 @@ An administrator writes the secret that mssql reads, naming the key and the cert
 ```sql
 CREATE PERSISTENT SECRET restore_sales IN corp (
   TYPE mssql_backup_key,
-  SCOPE 'mssql_backup://backups/sales',
+  SCOPE 'az://backups/sales/',        -- the backups' path prefix, as mssql matches it
   private_key 'mint+unwrap://key/sql_backup_keys',
   certificates ['MIIDazCCAlOgAwIBAgI…', 'MIIEbjCCAtagAwIBAgI…'],   -- base64 DER
   thumbprints ['9C82C6069FDE173E437E9EDD304DC6F4111246EF', '0F77E08D6880342520D92875966594232846F9B6']
@@ -224,7 +224,7 @@ parts. (A key SQL Server Connector keeps there for EKM is [below](#ekm-an-asymme
 ```sql
 CREATE PERSISTENT SECRET restore_sales IN corp (
   TYPE mssql_backup_key,
-  SCOPE 'mssql_backup://backups/sales',
+  SCOPE 'az://backups/sales/',        -- the backups' path prefix, as mssql matches it
   private_key 'mint+unwrap://azkv/corp-vault/sql-backup',   -- the key, every version of it: no version here
   certificates ['MIIDazCCAlOgAwIBAgI…', 'MIIEbjCCAtagAwIBAgI…'],
   thumbprints ['9C82C6069FDE173E437E9EDD304DC6F4111246EF', '0F77E08D6880342520D92875966594232846F9B6']
@@ -323,7 +323,7 @@ Server shows for it (`SELECT thumbprint FROM sys.asymmetric_keys`), which is not
 ```sql
 CREATE PERSISTENT SECRET restore_ekm IN corp (
   TYPE mssql_backup_key,
-  SCOPE 'mssql_backup://backups/ekm',
+  SCOPE 'az://backups/ekm/',
   private_key 'mint+unwrap://azkv/corp-vault/ekm-rsa2048',   -- the Connector's key: every version
   thumbprints ['33F0C71AEB8DA5C8BC7716E8C28616109DB930C8']  -- as sys.asymmetric_keys shows it; no certificates
 );
