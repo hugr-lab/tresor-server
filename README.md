@@ -125,6 +125,10 @@ scripts/ci/tresor_checkout.sh ../tresor-pin --submodules && scripts/ci/conforman
 conformance suite, the chart, the live cloud runs. Changes go through a spec in [specs/](specs/README.md). Parts of
 the code started as tresor's reference server (MIT, the same owner): see [NOTICE](NOTICE).
 
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md): issues first for larger changes, and a signed CLA before a first merge.
+
 ## License
 
 [Business Source License 1.1](LICENSE): free in production, embedding included; a commercial licence only to offer it
