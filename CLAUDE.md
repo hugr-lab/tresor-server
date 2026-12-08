@@ -11,7 +11,8 @@ Read **[specs/001-architecture/spec.md](specs/001-architecture/spec.md)** first.
 - **State**: SQLite, PostgreSQL (`pgx`), SQL Server (`go-mssqldb`), Kubernetes (CRD).
 - **Azure**: `azidentity`, Key Vault keys (KEK) and secrets (material references).
 - **License**: BUSL 1.1 (as acl-otel). Code taken from tresor's reference server (MIT) says so in
-  its commit.
+  its commit. An outside contribution needs a signed CLA (`CONTRIBUTING.md`, `CLA-*.md`); the maintainer's
+  own PRs need none.
 
 ## Key rules
 
