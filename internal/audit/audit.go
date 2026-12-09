@@ -94,7 +94,9 @@ type Event struct {
 	Context    map[string]string `json:"context,omitempty"`
 	TraceID    string            `json:"trace_id,omitempty"`
 	SpanID     string            `json:"span_id,omitempty"`
-	RequestID  string            `json:"request_id,omitempty"`
+	// the caller's X-Correlation-Id (spec 040, tresor specs/055): a statement's id, as checked - for correlation only
+	CorrelationID string `json:"correlation_id,omitempty"`
+	RequestID     string `json:"request_id,omitempty"`
 }
 
 // Auditor writes events at its level. Safe for concurrent use.
@@ -164,6 +166,7 @@ func record(e Event) otellog.Record {
 	add("tresor.name", e.Name)
 	add("tresor.target", e.Target)
 	add("tresor.request_id", e.RequestID)
+	add("tresor.correlation_id", e.CorrelationID)
 	add("tresor.param", e.Param)
 	add("tresor.operation", e.Operation)
 	add("tresor.thumbprint", e.Thumbprint)

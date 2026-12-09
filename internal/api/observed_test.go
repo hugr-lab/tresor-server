@@ -238,6 +238,62 @@ func TestAuditKeepsAnUnsampledTraceOfAService(t *testing.T) {
 	}
 }
 
+// spec 040: the caller's X-Correlation-Id, well formed, in the audit beside the trace and in the request log; any
+// other value ignored - never an error, never written as it came
+func TestCorrelationID(t *testing.T) {
+	f := newFixture(t, "")
+	buf := audited(f, audit.All)
+	const id = "stmt-42:acl.create_user_1"
+	if r := f.do("PUT", "/v1/secrets/lake", f.admin, s3Secret, "X-Correlation-Id", id,
+		"traceparent", "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-00"); r.status != 201 {
+		t.Fatalf("a write with a correlation id: %s", r.brief())
+	}
+	bad := map[string]string{
+		"a space":     "stmt 42",
+		"a slash":     "stmt/42",
+		"a quote":     `stmt"42`,
+		"too long":    strings.Repeat("a", 129),
+		"non-ASCII":   "stmt-ä",
+		"a semicolon": "stmt;42",
+	}
+	for what, value := range bad {
+		if r := f.do("PATCH", "/v1/secrets/lake", f.admin, `{"comment":"x"}`, "X-Correlation-Id", value); r.status != 200 {
+			t.Fatalf("%s: a malformed correlation id is no error: %s", what, r.brief())
+		}
+	}
+	if r := f.do("PATCH", "/v1/secrets/lake", f.admin, `{"comment":"y"}`, "X-Correlation-Id", strings.Repeat("b", 128)); r.status != 200 {
+		t.Fatalf("128 characters: %s", r.brief())
+	}
+	es := events(t, buf)
+	w := find(es, audit.KindWrite, "ok", "lake")
+	if w == nil || w.CorrelationID != id || w.TraceID != "0af7651916cd43dd8448eb211c80319c" {
+		t.Fatalf("the write's correlation id and trace: %+v", w)
+	}
+	n := 0
+	for _, e := range es {
+		if e.Kind == audit.KindAnnotate {
+			if e.CorrelationID != "" && e.CorrelationID != strings.Repeat("b", 128) {
+				t.Fatalf("a malformed correlation id kept: %q", e.CorrelationID)
+			}
+			if e.CorrelationID != "" {
+				n++
+			}
+		}
+	}
+	if n != 1 {
+		t.Fatalf("%d annotations with the 128-character id, not 1", n)
+	}
+	logs := f.logs.String()
+	if strings.Count(logs, "correlation_id="+id) != 1 {
+		t.Fatal("the request line has no correlation id")
+	}
+	for what, value := range bad {
+		if strings.Contains(logs+buf.String(), value) {
+			t.Fatalf("%s: a malformed correlation id written as it came", what)
+		}
+	}
+}
+
 // a token minted for the caller is an event of its own: the audience, never the token
 func TestAuditMint(t *testing.T) {
 	f := newFixture(t, "")

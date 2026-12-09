@@ -192,6 +192,9 @@ func (s *Server) logged(next http.Handler) http.Handler {
 		if traceID, spanID, ok := traceIDs(r.Header.Get("traceparent")); ok {
 			attrs = append(attrs, "trace_id", traceID, "parent_span_id", spanID)
 		}
+		if id, ok := correlationID(r.Header.Get(correlationHeader)); ok { // spec 040: as checked, never as it came
+			attrs = append(attrs, "correlation_id", id)
+		}
 		s.log.Info("request", attrs...)
 	})
 }
@@ -208,6 +211,24 @@ func traceIDs(header string) (traceID, spanID string, ok bool) {
 		return "", "", false
 	}
 	return parts[1], parts[2], true
+}
+
+// correlationHeader is the statement's correlation id a client may send (spec 040, tresor specs/055): for
+// correlation only, never trusted for anything.
+const correlationHeader = "X-Correlation-Id"
+
+// correlationID reads an X-Correlation-Id: 1-128 characters of [A-Za-z0-9._:-]; ok false for anything else, which
+// is then ignored - never an error, never logged as it came.
+func correlationID(header string) (string, bool) {
+	if header == "" || len(header) > 128 {
+		return "", false
+	}
+	for _, c := range header {
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '.' || c == '_' || c == ':' || c == '-') {
+			return "", false
+		}
+	}
+	return header, true
 }
 
 func lowerHex(text string, size int) bool {

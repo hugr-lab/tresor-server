@@ -17,7 +17,8 @@ Container Apps, AKS and Log Analytics collect stdout with no set-up.
  "principal":"subject:https://idp.example/realms/corp|8f1c…","actor":"client:acl-node","roles":["role:analysts"],
  "entry":"secret","name":"lake","version":3,
  "references":[{"param":"secret","ref":"ref+azkv://corp-vault/lake-s3","version":"0123…"}],
- "trace_id":"4bf92f3577b34da6a3ce929d0e0e4736","span_id":"…","request_id":"00254879972471be"}
+ "trace_id":"4bf92f3577b34da6a3ce929d0e0e4736","span_id":"…","correlation_id":"stmt-42",
+ "request_id":"00254879972471be"}
 ```
 
 | kind | When |
@@ -44,6 +45,11 @@ Container Apps, AKS and Log Analytics collect stdout with no set-up.
 - **To OpenTelemetry**: with an OTLP endpoint, each event is also a log record. Its body is the kind, its
   attributes `tresor.*`, and it carries the trace context.
 - **The kinds line up with tresor's audit** (tresor spec 011). The `trace_id` joins the two.
+- **A statement's correlation id** (spec 040): a client may send `X-Correlation-Id` - duckdb-acl's
+  `TRACE '<id>'`, the statement a node serves. When it is 1-128 characters of `[A-Za-z0-9._:-]`, the event
+  keeps it as `correlation_id` (OTLP: `tresor.correlation_id`), beside `trace_id`, and the request log line
+  too. Anything else is ignored: never an error, never written as it came. It is for correlation only: it
+  says nothing about who called.
 
 ## Traces
 

@@ -411,7 +411,8 @@ cors: {allowed_origins: ['https://notebook.example']}
 	w := call("OPTIONS", "/v1/secrets/lake", page)
 	allowHeaders := w.Header().Get("Access-Control-Allow-Headers")
 	if w.Code != 204 || !allowed(w, page) || !strings.Contains(allowHeaders, "Delegation") || !strings.Contains(allowHeaders, "Accept") ||
-		!strings.Contains(allowHeaders, "If-None-Match") || !strings.Contains(w.Header().Get("Access-Control-Allow-Methods"), "PUT") {
+		!strings.Contains(allowHeaders, "If-None-Match") || !strings.Contains(allowHeaders, "X-Correlation-Id") || // spec 040
+		!strings.Contains(w.Header().Get("Access-Control-Allow-Methods"), "PUT") {
 		t.Fatalf("a page's preflight: %d %v", w.Code, w.Header())
 	}
 	if w := call("GET", "/v1/secrets", page); !allowed(w, page) || !strings.Contains(w.Header().Get("Access-Control-Expose-Headers"), "ETag") {
