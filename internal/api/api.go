@@ -1091,21 +1091,22 @@ func (s *Server) deleteGrant(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	_, ok := s.mutate(w, r, "grant", func(current *state.Secret) (*state.Secret, error) {
 		kept := current.Grants[:0]
-		var found *state.Grant
+		found := false
 		for _, g := range current.Grants {
 			if g.ID == id {
-				found = &g
+				// a scoped administrator takes back only what it may give (spec 041) - each grant of the id, should
+				// an older store hold two
+				if s.scopedFor(r, c, current.Name) && !s.policy.ScopedGrant(c, current.Name, g.Principal) {
+					return nil, fmt.Errorf("%w: %s", errNotHeld, errScopedGrant)
+				}
+				found = true
 				observed(r).event.Target = g.Principal
 				continue
 			}
 			kept = append(kept, g)
 		}
-		if found == nil {
+		if !found {
 			return nil, state.ErrNotFound
-		}
-		// a scoped administrator takes back only what it may give (spec 041)
-		if s.scopedFor(r, c, current.Name) && !s.policy.ScopedGrant(c, current.Name, found.Principal) {
-			return nil, fmt.Errorf("%w: %s", errNotHeld, errScopedGrant)
 		}
 		current.Grants = kept
 		current.Version++
