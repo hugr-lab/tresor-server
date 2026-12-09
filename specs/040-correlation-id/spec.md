@@ -30,7 +30,7 @@ defined no other trace header ("No other trace header (tracestate, baggage) is d
 - **Trust.** For correlation only: nothing is decided, granted or refused by it.
 
 Protocol: tresor specs/055 adds the header to protocol.md (Tracing, and the CORS list) first; this lands after
-it, with the conformance pin moved to that commit.
+it, with the conformance pin moved to that commit (tresor 1c0a9f4, tresor#109).
 
 ## Enforcement & security
 
