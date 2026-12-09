@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/hugr-lab/tresor-server/internal/material"
 )
@@ -1459,13 +1460,22 @@ func checkScopedAdmin(a ScopedAdmin, admins []string, issuers []Issuer) error {
 			return fmt.Errorf("names[%d] matches every name: that is policy.admins", j)
 		case strings.IndexFunc(name, unicode.IsControl) >= 0:
 			return fmt.Errorf("names[%d] holds a control character", j)
+		case !utf8.ValidString(name) || utf8.RuneCountInString(name) > 200:
+			return fmt.Errorf("names[%d] is not UTF-8, or longer than a name (200 characters)", j)
+		case slices.Contains(a.Names[:j], name):
+			return fmt.Errorf("names[%d] is listed twice", j)
 		}
 	}
 	for j, g := range a.Grants {
 		role, isRole := strings.CutPrefix(g, "role:")
 		group, isGroup := strings.CutPrefix(g, "group:")
-		if !(isRole && role != "") && !(isGroup && group != "") {
+		switch {
+		case !(isRole && role != "") && !(isGroup && group != ""):
 			return fmt.Errorf("grants[%d]: a grant names a role: or a group: principal", j)
+		case strings.TrimSpace(g) != g:
+			return fmt.Errorf("grants[%d] begins or ends with whitespace", j)
+		case slices.Contains(a.Grants[:j], g):
+			return fmt.Errorf("grants[%d] is listed twice", j)
 		}
 	}
 	return nil

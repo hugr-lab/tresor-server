@@ -38,25 +38,33 @@ policy:
 - **What.** On a **secret** (never a variable) whose name a pattern matches: `create`, and `update`, `delete`,
   `annotate`, `grant` on a **plain** one. A pattern is an exact name or a prefix ending in `*` that matches
   every name it begins, a `/` included; `*` alone is refused (that is `policy.admins`).
-- **Plain.** A secret's material as written, nothing the service resolves, makes or mints for it: no parameter
-  (a string or a typed one's string value) beginning with `ref+` or `mint+`, case ignored - a reference, an
-  operation (spec 039), a generated value, an escaped literal; not dynamic (`${…}` generators: the row's
+- **Plain.** A secret's material as written, nothing the service resolves, makes or mints for it: no string
+  anywhere in a parameter (a string, a typed one's value, inside a MAP, a STRUCT or a LIST) beginning with `ref+`
+  or `mint+`, case ignored - a reference, an operation (spec 039), a generated value, an escaped literal (a
+  nested one is never resolved nor made; it is refused all the same); not dynamic (`${…}` generators: the row's
   marker); not `token_exchange`; not the service's own types (`tresor_service_login`, `tresor_unwrap_key`).
   - A **write** that is not plain is `403 no_verb`, refused before a reference or an operation is looked up.
   - A **stored** secret of its names that is not plain - an administrator wrote it - gives it no verb: an
     annotation, a drop, a grant is `404`, as for one it cannot see (`403` where a grant gives it `use`); a replace
-    is `403`, as a create it may not make. Every write decides on the secret as stored, params and all (the store's `Update` hands it whole).
+    is `403`, as a create it may not make. Every write decides on the secret as stored, params and all (the
+    store's `Update` hands it whole).
+  - A stored secret whose params **do not open** (`keys.ErrSealed`) reaches a write without them - a store lets
+    a delete of it through, for an administrator. To a scoped administrator it is never plain: no verb, `404`
+    (a replace `403`). A secret it writes is stored with params, `{}` at least, so its own always open as such;
+    one an administrator wrote with no params at all is the administrator's.
   - A **list** or a descriptor opens no material (state's `Describe`): it can tell the service's own types,
     `token_exchange` and a dynamic row, not a reference or an operation. It may show the management verbs on
     such a secret; the write is refused all the same. Listing a secret's grants reads it whole and decides
     again.
 - **Grants.** It gives `use` - and takes it back - only for a principal its rule lists (a rule that matches the
-  name); anyone else's grant on the same secret is `403 no_verb` to it. A grant gives `use` only, as ever.
+  name); anyone else's grant on the same secret is `403 no_verb` to it, to revoke and to replace by its id. A
+  grant gives `use` only, as ever.
 - **Use.** Never from the rule: a node reads a native user only through a grant, as anyone.
 - **Nothing else.** It is no administrator for the console (`/admin/v1`), central revocation of delegation
   grants, an entry that does not verify (the `500` an administrator gets is a `404` to it), or variables.
 - **whoami.** `permissions.create` is the list of its rules' patterns - the protocol's "list of name patterns"
-  (tresor reads it as is, and decides nothing by it); an administrator's stays `true`.
+  (tresor shows it as is, and decides nothing by it); an administrator's stays `true`. The patterns are for
+  secrets: a variable of those names is refused (the docs say so).
 - **The console.** The service view lists the scoped administrators (principal, issuer, names, grants).
 - **The audit.** Unchanged: the event's principal and roles name who decided.
 
@@ -89,6 +97,11 @@ in place of `policy.Verbs` for the secret routes, `mayCreate`, `plain`, the writ
   service login, a grant to another role, taking back an administrator's grant, the console. An
   administrator's reference, generated value and stored operation of its names: no grant, no grants list, no
   annotation, no drop, no replace; a dynamic one not listed.
+- `internal/api`, after the review: an administrator's grant not replaced by its id; nested escapes and
+  references refused; a secret of its names that does not open (a store wrapper handing the write no params, as
+  the SQL and Kubernetes stores do) neither dropped, annotated, granted, listed nor replaced; a bare secret it
+  wrote still its own; where a grant gives it `use` on a secret that is not plain, it reads it and manages
+  nothing (`403`).
 - tresor's conformance suite on every store: unchanged (no protocol change).
 
 ## Alternatives considered

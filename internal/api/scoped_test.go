@@ -1,9 +1,15 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"slices"
+	"strings"
 	"testing"
+
+	"github.com/hugr-lab/tresor-server/internal/keys"
+	"github.com/hugr-lab/tresor-server/internal/state"
 
 	azkv "github.com/hugr-lab/tresor-server/internal/material/azurekeyvault"
 )
@@ -52,6 +58,8 @@ func TestScopedAdmin(t *testing.T) {
 		"a generated one": `{"type":"http","provider":"config","params":{"bearer_token":"mint+claim://preferred_username"}}`,
 		"an embedded one": `{"type":"http","provider":"config","params":{"bearer_token":"Bearer ${claim://preferred_username}"}}`,
 		"an escape":       `{"type":"http","provider":"config","params":{"bearer_token":"mint++claim://x"}}`,
+		"a nested escape": `{"type":"http","provider":"config","params":{"h":{"type":"MAP(VARCHAR, VARCHAR)","value":{"k":"mint++unwrap://key/backup"}}}}`,
+		"a nested ref":    `{"type":"http","provider":"config","params":{"h":{"type":"VARCHAR[]","value":["a","ref+azkv://corp-vault/x"]}}}`,
 		"token_exchange":  mintedSecret,
 		"a service login": `{"type":"tresor_service_login","provider":"config","params":{"kind":"password"}}`,
 	}
@@ -87,6 +95,12 @@ func TestScopedAdmin(t *testing.T) {
 	}
 	if r := f.do("DELETE", "/v1/secrets/acl_user_ann/grants/audit", node, ""); r.status != 403 {
 		t.Fatalf("taking back another's grant: %s", r.brief())
+	}
+	if r := f.do("PUT", "/v1/secrets/acl_user_ann/grants/audit", node, `{"principal":"role:acl_nodes","verbs":["use"]}`); r.status != 403 {
+		t.Fatalf("replacing another's grant by its id: %s", r.brief())
+	}
+	if r := f.do("GET", "/v1/secrets/acl_user_ann/grants", f.admin, ""); r.status != 200 || !strings.Contains(string(r.body), `"audit","principal":"role:analysts"`) {
+		t.Fatalf("the administrator's grant kept: %s", r.brief())
 	}
 	if r := f.do("GET", "/v1/secrets/acl_user_ann/grants", node, ""); r.status != 200 {
 		t.Fatalf("its grants: %s", r.brief())
@@ -158,5 +172,91 @@ func TestScopedAdminLeavesWhatIsNotPlain(t *testing.T) {
 		if d["name"] == "acl_user_gen" {
 			t.Fatal("a dynamic secret listed for a scoped administrator")
 		}
+	}
+}
+
+// where a grant gives the node use on a secret of its names that is not plain, it reads it - an administrator's
+// grant - and manages nothing of it
+func TestScopedAdminUsesWhatIsNotPlain(t *testing.T) {
+	f := newFixture(t, "")
+	withVault(f, &kvSecrets{values: map[string]string{"lake-s3": "hunter2-from-the-vault"}},
+		azkv.Allow{Vault: "corp-vault", Prefixes: []string{"lake-"}})
+	node := f.idp.Service(t, "duckdb-secrets", "acl-node", "acl_nodes")
+	f.do("PUT", "/v1/secrets/acl_user_ref", f.admin, refSecret)
+	f.do("PUT", "/v1/secrets/acl_user_ref/grants/nodes", f.admin, `{"principal":"role:acl_nodes","verbs":["use"]}`)
+	if r := f.do("GET", "/v1/secrets/acl_user_ref", node, ""); r.status != 200 {
+		t.Fatalf("its use: %s", r.brief())
+	}
+	for _, call := range [][3]string{{"DELETE", "/v1/secrets/acl_user_ref", ""}, {"PATCH", "/v1/secrets/acl_user_ref", `{"comment":"x"}`},
+		{"PUT", "/v1/secrets/acl_user_ref", plainUser}, {"GET", "/v1/secrets/acl_user_ref/grants", ""},
+		{"DELETE", "/v1/secrets/acl_user_ref/grants/nodes", ""}} {
+		if r := f.do(call[0], call[1], node, call[2]); r.status != 403 {
+			t.Fatalf("%s %s: %s", call[0], call[1], r.brief())
+		}
+	}
+}
+
+// sealedOn hands a write the descriptor of one entry without its params, as a store does when they do not open
+// (keys.ErrSealed): a delete passes, a write fails
+type sealedOn struct {
+	state.Store
+	name string
+}
+
+func (s sealedOn) Get(ctx context.Context, name string) (*state.Secret, error) {
+	if name == s.name {
+		return nil, keys.ErrSealed
+	}
+	return s.Store.Get(ctx, name)
+}
+
+func (s sealedOn) Update(ctx context.Context, name string, fn func(*state.Secret) (*state.Secret, error)) (*state.Secret, error) {
+	if name != s.name {
+		return s.Store.Update(ctx, name, fn)
+	}
+	var broken bool
+	saved, err := s.Store.Update(ctx, name, func(current *state.Secret) (*state.Secret, error) {
+		if current != nil {
+			current.Params, broken = nil, true
+		}
+		next, err := fn(current)
+		if err == nil && broken && next != nil {
+			return nil, keys.ErrSealed
+		}
+		return next, err
+	})
+	return saved, err
+}
+
+// an entry of its names whose params do not open is none of its business: never plain by default, never dropped
+func TestScopedAdminLeavesWhatDoesNotOpen(t *testing.T) {
+	f := newFixture(t, "")
+	withVault(f, &kvSecrets{values: map[string]string{"lake-s3": "hunter2-from-the-vault"}},
+		azkv.Allow{Vault: "corp-vault", Prefixes: []string{"lake-"}})
+	node := f.idp.Service(t, "duckdb-secrets", "acl-node", "acl_nodes")
+	if r := f.do("PUT", "/v1/secrets/acl_user_sealed", f.admin, refSecret); r.status != 201 {
+		t.Fatalf("an administrator's reference: %s", r.brief())
+	}
+	f.srv.store = sealedOn{Store: f.srv.store, name: "acl_user_sealed"}
+	for _, call := range [][3]string{{"DELETE", "/v1/secrets/acl_user_sealed", ""}, {"PATCH", "/v1/secrets/acl_user_sealed", `{"comment":"x"}`},
+		{"PUT", "/v1/secrets/acl_user_sealed/grants/nodes", `{"principal":"role:acl_nodes","verbs":["use"]}`},
+		{"GET", "/v1/secrets/acl_user_sealed/grants", ""}} {
+		if r := f.do(call[0], call[1], node, call[2]); r.status != 404 {
+			t.Fatalf("%s %s: %s", call[0], call[1], r.brief())
+		}
+	}
+	if r := f.do("PUT", "/v1/secrets/acl_user_sealed", node, plainUser); r.status != 403 {
+		t.Fatalf("a replace: %s", r.brief())
+	}
+	if _, err := f.srv.store.Describe(context.Background(), "acl_user_sealed"); errors.Is(err, state.ErrNotFound) {
+		t.Fatal("the entry was dropped")
+	}
+	// a plain one it wrote, with no params at all, opens as {}: still its own
+	f.srv.store = f.srv.store.(sealedOn).Store
+	if r := f.do("PUT", "/v1/secrets/acl_user_bare", node, `{"type":"acl_user","provider":"config"}`); r.status != 201 {
+		t.Fatalf("a bare one: %s", r.brief())
+	}
+	if r := f.do("PATCH", "/v1/secrets/acl_user_bare", node, `{"comment":"x"}`); r.status != 200 {
+		t.Fatalf("its annotation: %s", r.brief())
 	}
 }

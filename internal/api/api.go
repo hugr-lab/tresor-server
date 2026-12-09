@@ -530,7 +530,7 @@ func (s *Server) getSecret(w http.ResponseWriter, r *http.Request) {
 		problem(w, http.StatusNotFound, "not_found", fmt.Sprintf("no secret %q", sec.Name))
 		return
 	}
-	if verbs = s.verbs(r, c, full); !slices.Contains(verbs, "use") {
+	if verbs = s.storedVerbs(r, c, full); !slices.Contains(verbs, "use") {
 		s.refuse(w, c, "use")
 		return
 	}
@@ -751,9 +751,14 @@ func (s *Server) putSecret(w http.ResponseWriter, r *http.Request) {
 	// a scoped administrator (spec 041) writes plain material only: refused before a reference or an operation
 	// is looked up
 	written := &state.Secret{Type: body.Type, Provider: body.Provider, Params: body.Params, Dynamic: dynamic}
-	if s.scopedFor(r, c, name) && !plain(written) {
-		problem(w, http.StatusForbidden, "no_verb", errScopedPlain)
-		return
+	if s.scopedFor(r, c, name) {
+		if !plain(written) {
+			problem(w, http.StatusForbidden, "no_verb", errScopedPlain)
+			return
+		}
+		if body.Params == nil {
+			body.Params = map[string]json.RawMessage{} // stored as {}: it opens as params, never as a sealed entry's none
+		}
 	}
 	if strings.EqualFold(body.Type, login.Type) {
 		if err := s.checkLogin(body.Scope, body.Params); err != nil {
@@ -836,7 +841,7 @@ func (s *Server) upsert(w http.ResponseWriter, r *http.Request, name string, cre
 			isNew = true
 			return created(), nil
 		}
-		verbs := s.verbs(r, c, current)
+		verbs := s.storedVerbs(r, c, current)
 		if len(verbs) == 0 || (!slices.Contains(verbs, "update") && !s.mayCreate(r, c, name)) {
 			// invisible, or not ours to create: the same answer as for a missing name the caller may not
 			// create - neither tells that the name exists
@@ -889,7 +894,7 @@ func (s *Server) upsert(w http.ResponseWriter, r *http.Request, name string, cre
 			status = http.StatusCreated
 			o.event.Detail = "created"
 		}
-		writeJSON(w, status, s.describe(r, saved, s.verbs(r, c, saved)))
+		writeJSON(w, status, s.describe(r, saved, s.storedVerbs(r, c, saved)))
 	}
 }
 
@@ -913,7 +918,7 @@ func (s *Server) mutate(w http.ResponseWriter, r *http.Request, verb string,
 			missing = true
 			return nil, state.ErrNotFound
 		}
-		verbs := s.verbs(r, c, current)
+		verbs := s.storedVerbs(r, c, current)
 		if len(verbs) == 0 {
 			missing = true
 			return nil, state.ErrNotFound
@@ -980,7 +985,7 @@ func (s *Server) patchSecret(w http.ResponseWriter, r *http.Request) {
 	})
 	if ok {
 		observed(r).event.Version = saved.Version
-		writeJSON(w, http.StatusOK, s.describe(r, saved, s.verbs(r, callerOf(r), saved)))
+		writeJSON(w, http.StatusOK, s.describe(r, saved, s.storedVerbs(r, callerOf(r), saved)))
 	}
 }
 
@@ -1012,7 +1017,7 @@ func (s *Server) listGrants(w http.ResponseWriter, r *http.Request) {
 			s.unavailable(w, "read", sec.Name, err)
 			return
 		}
-		if sec, verbs = full, s.verbs(r, c, full); len(verbs) == 0 {
+		if sec, verbs = full, s.storedVerbs(r, c, full); len(verbs) == 0 {
 			problem(w, http.StatusNotFound, "not_found", fmt.Sprintf("no %s %q", kind, sec.Name))
 			return
 		}
@@ -1059,6 +1064,11 @@ func (s *Server) putGrant(w http.ResponseWriter, r *http.Request) {
 		grant := state.Grant{ID: id, Principal: body.Principal, Verbs: body.Verbs}
 		replaced := false
 		for i := range current.Grants {
+			if current.Grants[i].ID == id && s.scopedFor(r, c, current.Name) &&
+				!s.policy.ScopedGrant(c, current.Name, current.Grants[i].Principal) {
+				// its id names another's grant: replacing it would take that one back (spec 041)
+				return nil, fmt.Errorf("%w: %s", errNotHeld, errScopedGrant)
+			}
 			if current.Grants[i].ID == id {
 				current.Grants[i] = grant
 				replaced = true

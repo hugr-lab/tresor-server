@@ -108,14 +108,18 @@ policy:
 - It **creates, replaces, annotates and drops** the secrets its `names` match, and gives `use` on them - or
   takes it back - to the principals `grants` lists, and to no one else.
 - **Plain material only.** It writes no reference (`ref+`), no `mint+` (an operation, a generated value, an
-  escaped literal), nothing generated (`${…}`), no `token_exchange` secret and none of the service's own types.
-  Such a write is `403 no_verb`. A secret of its names that holds one of these - an administrator wrote it - is
-  none of its business: no verb on it. A list, which opens no material, cannot tell a reference: it may show
-  the verbs on such a secret, and the write is refused all the same.
+  escaped literal - nested in a MAP, a STRUCT or a LIST too), nothing generated (`${…}`), no `token_exchange`
+  secret and none of the service's own types. Such a write is `403 no_verb`. A secret of its names that holds
+  one of these - an administrator wrote it - or whose material does not open is none of its business: no verb on
+  it. A list, which opens no material, cannot tell a reference: it may show the verbs on such a secret, and the
+  write is refused all the same.
+- It gives or takes back only its listed principals' grants: another's grant on the same secret, by its id too,
+  is not its to replace.
 - **Calling directly only**, with its own token: never through a delegation grant. `issuer` is required (a
   `subject:` names its own); the principal must not be in `admins`.
 - **Nothing else of an administrator's**: no variables, no console, no central revocation of delegation grants.
-  `whoami` reports its `permissions.create` as the list of `names`.
+  `whoami` reports its `permissions.create` as the list of `names` - for secrets: a variable of those names is
+  refused.
 - Mind who can get the principal in the identity provider: whoever has it may write and read those secrets.
 
 For Microsoft Entra ID, see tresor's [Entra guide](https://hugr-lab.github.io/tresor/entra/).

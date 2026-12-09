@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"net/http"
 	"strings"
 
@@ -22,6 +23,17 @@ func (s *Server) verbs(r *http.Request, c *auth.Caller, sec *state.Secret) []str
 		verbs = append(verbs, policy.ManageVerbs...)
 	}
 	return verbs
+}
+
+// storedVerbs is verbs on an entry as stored, for a decision: a scoped administrator's verbs need its params
+// opened. A store hands a write an entry whose params do not open (keys.ErrSealed) without them, and lets a delete
+// through: to a scoped administrator that entry is none of its business, never plain by default. (An entry it wrote
+// has params, {} at least; one an administrator wrote with none at all is the administrator's.)
+func (s *Server) storedVerbs(r *http.Request, c *auth.Caller, sec *state.Secret) []string {
+	if sec.Params == nil && s.scopedFor(r, c, sec.Name) {
+		return s.policy.Verbs(c, sec)
+	}
+	return s.verbs(r, c, sec)
 }
 
 // scopedFor says whether the caller's rights on the secret name are a scoped administrator's: no administrator,
@@ -47,16 +59,43 @@ func plain(sec *state.Secret) bool {
 		return false
 	}
 	for _, raw := range sec.Params {
-		text, ok := paramText(raw)
-		if !ok {
-			continue
-		}
-		lower := strings.ToLower(text)
-		if strings.HasPrefix(lower, material.Prefix) || strings.HasPrefix(lower, generatorPrefix) {
+		if !plainValue(raw) {
 			return false
 		}
 	}
 	return true
+}
+
+// plainValue: no string anywhere in a parameter's JSON - a string, a typed one's value, inside a MAP, a STRUCT or
+// a LIST - begins with ref+ or mint+, case ignored. Nested ones are never resolved nor made; a scoped
+// administrator writes none all the same. A value that is no JSON is not plain.
+func plainValue(raw json.RawMessage) bool {
+	var v any
+	if json.Unmarshal(raw, &v) != nil {
+		return false
+	}
+	var walk func(v any) bool
+	walk = func(v any) bool {
+		switch v := v.(type) {
+		case string:
+			lower := strings.ToLower(v)
+			return !strings.HasPrefix(lower, material.Prefix) && !strings.HasPrefix(lower, generatorPrefix)
+		case map[string]any:
+			for _, e := range v {
+				if !walk(e) {
+					return false
+				}
+			}
+		case []any:
+			for _, e := range v {
+				if !walk(e) {
+					return false
+				}
+			}
+		}
+		return true
+	}
+	return walk(v)
 }
 
 // errScopedPlain: what a scoped administrator may not write.
