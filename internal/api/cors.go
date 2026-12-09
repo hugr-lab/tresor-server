@@ -46,7 +46,7 @@ func cors(console, pages []string, next http.Handler) http.Handler {
 			h.Add("Vary", "Access-Control-Request-Method")
 			h.Add("Vary", "Access-Control-Request-Headers")
 			h.Set("Access-Control-Allow-Methods", "GET, PUT, PATCH, POST, DELETE")
-			h.Set("Access-Control-Allow-Headers", "Authorization, Content-Type, Accept, Delegation, If-Match, If-None-Match, traceparent")
+			h.Set("Access-Control-Allow-Headers", "Authorization, Content-Type, Accept, Delegation, If-Match, If-None-Match, traceparent, X-Correlation-Id")
 			h.Set("Access-Control-Max-Age", "600")
 			w.WriteHeader(http.StatusNoContent)
 			return

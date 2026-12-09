@@ -51,6 +51,8 @@ type observation struct {
 	// the trace an event belongs to: the caller's (a well-formed traceparent), the service's own span when one
 	// is recorded under it, else the caller's span; none without a traceparent
 	trace trace.SpanContext
+	// the caller's X-Correlation-Id, well formed (spec 040); "" for none
+	correlation string
 }
 
 type observationKey struct{}
@@ -144,6 +146,7 @@ func (s *Server) begin(r *http.Request, w http.ResponseWriter) (*http.Request, *
 	o.event.RequestID = requestID()
 	w.Header().Set("X-Request-Id", o.event.RequestID)
 	ctx := r.Context()
+	o.correlation, _ = correlationID(r.Header.Get(correlationHeader))
 	header := r.Header.Get("traceparent")
 	if _, _, ok := traceIDs(header); ok {
 		ctx = propagation.TraceContext{}.Extract(ctx, propagation.MapCarrier{"traceparent": header})
@@ -180,6 +183,7 @@ func (s *Server) emit(ctx context.Context, o *observation, e audit.Event) {
 	if o.trace.IsValid() {
 		e.TraceID, e.SpanID = o.trace.TraceID().String(), o.trace.SpanID().String()
 	}
+	e.CorrelationID = o.correlation
 	// never the made-up ids of a span nobody records: the record carries the trace the event belongs to, or none
 	s.audit.Emit(trace.ContextWithSpanContext(ctx, o.trace), e)
 }
