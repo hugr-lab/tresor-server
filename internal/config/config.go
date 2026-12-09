@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/hugr-lab/tresor-server/internal/material"
 )
@@ -860,8 +861,27 @@ type Policy struct {
 	// own (what an admin granted the server); a management verb listed here passes through the server only for
 	// a user who is an admin themselves - administration through a duckdb-acl node (specs/009).
 	Actors []ActorRule `yaml:"actors"`
+	// ScopedAdmins administer some secrets only (spec 041): those whose names match, of plain material, and their
+	// grants to the principals listed - a duckdb-acl node writing its native users as itself.
+	ScopedAdmins []ScopedAdmin `yaml:"scoped_admins"`
 	// Create is gone (specs/009): kept only to refuse a config that still has it, with a word on why
 	Create any `yaml:"create"`
+}
+
+// ScopedAdmin is an administrator of the secrets Names match (spec 041): the principal, from the issuer, calling
+// directly - never a server acting for a user. It creates, replaces, annotates and drops those secrets, plain
+// material only (no reference, no mint+, nothing generated, not token_exchange, not the service's own types), and
+// gives `use` on them - or takes it back - to the principals Grants lists only. It is no administrator anywhere
+// else: the console, central revocation, a variable.
+type ScopedAdmin struct {
+	Principal string `yaml:"principal"`
+	// Issuer pins the principal to the issuer whose token carries it; required but for a subject:, which names
+	// its issuer
+	Issuer string `yaml:"issuer"`
+	// Names are exact names or prefixes ending in `*`
+	Names []string `yaml:"names"`
+	// Grants are the role: and group: principals it may give `use` to
+	Grants []string `yaml:"grants"`
 }
 
 // ActorRule lets a service (a client: principal) act for users with the verbs listed: `use` (its own grants),
@@ -1157,6 +1177,11 @@ func (c *Config) validate() error {
 			return fmt.Errorf("policy.admins[%d]: %w", i, err)
 		}
 	}
+	for i, a := range c.Policy.ScopedAdmins {
+		if err := checkScopedAdmin(a, c.Policy.Admins, c.Issuers); err != nil {
+			return fmt.Errorf("policy.scoped_admins[%d]: %w", i, err)
+		}
+	}
 	for i, a := range c.Policy.Actors {
 		client := strings.HasPrefix(a.Principal, "client:") && len(a.Principal) > len("client:")
 		role := strings.HasPrefix(a.Principal, "role:") && len(a.Principal) > len("role:")
@@ -1400,6 +1425,58 @@ func (k *KEK) validate(where string) error {
 	if k.KeyEnv != "" && IsSettingVariable(k.KeyEnv) {
 		return fmt.Errorf("%s.key_env names %s, which is read as configuration - give the KEK a variable of "+
 			"its own", where, k.KeyEnv)
+	}
+	return nil
+}
+
+// checkScopedAdmin checks a scoped administrator's rule (spec 041): a principal pinned to one of the issuers, names
+// that are exact or a prefix ending in `*` (never every name), grants to roles and groups only.
+func checkScopedAdmin(a ScopedAdmin, admins []string, issuers []Issuer) error {
+	if err := checkPrincipal(a.Principal); err != nil {
+		return fmt.Errorf("principal: %w", err)
+	}
+	if slices.Contains(admins, a.Principal) {
+		return errors.New("the principal is in policy.admins: an administrator of everything already")
+	}
+	if a.Issuer == "" && !strings.HasPrefix(a.Principal, "subject:") {
+		// a role, a group or a client id is the issuer's to give: pinned, so another issuer's same-named one does
+		// not pass for it
+		return errors.New("names its issuer (only a subject: names its own)")
+	}
+	if a.Issuer != "" && !slices.ContainsFunc(issuers, func(is Issuer) bool { return IssuerKey(is.Issuer) == IssuerKey(a.Issuer) }) {
+		return errors.New("the issuer is not one of issuers")
+	}
+	if len(a.Names) == 0 {
+		return errors.New("lists no names")
+	}
+	for j, name := range a.Names {
+		prefix, wild := strings.CutSuffix(name, "*")
+		switch {
+		case strings.TrimSpace(name) != name || name == "":
+			return fmt.Errorf("names[%d] is empty or begins or ends with whitespace", j)
+		case strings.Contains(prefix, "*"):
+			return fmt.Errorf("names[%d]: a name, or a prefix ending in * - no other *", j)
+		case wild && prefix == "":
+			return fmt.Errorf("names[%d] matches every name: that is policy.admins", j)
+		case strings.IndexFunc(name, unicode.IsControl) >= 0:
+			return fmt.Errorf("names[%d] holds a control character", j)
+		case !utf8.ValidString(name) || utf8.RuneCountInString(name) > 200:
+			return fmt.Errorf("names[%d] is not UTF-8, or longer than a name (200 characters)", j)
+		case slices.Contains(a.Names[:j], name):
+			return fmt.Errorf("names[%d] is listed twice", j)
+		}
+	}
+	for j, g := range a.Grants {
+		role, isRole := strings.CutPrefix(g, "role:")
+		group, isGroup := strings.CutPrefix(g, "group:")
+		switch {
+		case !(isRole && role != "") && !(isGroup && group != ""):
+			return fmt.Errorf("grants[%d]: a grant names a role: or a group: principal", j)
+		case strings.TrimSpace(g) != g:
+			return fmt.Errorf("grants[%d] begins or ends with whitespace", j)
+		case slices.Contains(a.Grants[:j], g):
+			return fmt.Errorf("grants[%d] is listed twice", j)
+		}
 	}
 	return nil
 }
