@@ -71,46 +71,6 @@ func TestRefused(t *testing.T) {
 	}
 }
 
-// spec 041: a scoped administrator - a principal pinned to one of the issuers, names exact or a prefix, grants to
-// roles and groups
-func TestScopedAdmins(t *testing.T) {
-	rule := func(r string) string { return good + "  scoped_admins:\n    - " + r + "\n" }
-	const issuer = "issuer: http://127.0.0.1:18080/realms/tresor"
-	ok := rule("{principal: group:acl-nodes, " + issuer + ", names: [acl_user_*, acl_exact], grants: [group:acl-nodes]}")
-	cfg, err := Parse([]byte(ok))
-	if err != nil {
-		t.Fatalf("a scoped administrator: %v", err)
-	}
-	if a := cfg.Policy.ScopedAdmins; len(a) != 1 || a[0].Principal != "group:acl-nodes" || len(a[0].Names) != 2 || a[0].Grants[0] != "group:acl-nodes" {
-		t.Fatalf("read as %+v", a)
-	}
-	if _, err := Parse([]byte(rule("{principal: 'subject:http://127.0.0.1:18080/realms/tresor|sa-node', names: [acl_user_*]}"))); err != nil {
-		t.Fatalf("a subject names its issuer: %v", err)
-	}
-	for name, r := range map[string]string{
-		"no issuer":            "{principal: group:acl-nodes, names: [acl_user_*]}",
-		"an unknown issuer":    "{principal: group:acl-nodes, issuer: https://elsewhere.example, names: [acl_user_*]}",
-		"a bad principal":      "{principal: acl-nodes, " + issuer + ", names: [acl_user_*]}",
-		"an admin already":     "{principal: role:secrets_admin, " + issuer + ", names: [acl_user_*]}",
-		"no names":             "{principal: group:acl-nodes, " + issuer + ", names: []}",
-		"every name":           "{principal: group:acl-nodes, " + issuer + ", names: ['*']}",
-		"a * inside":           "{principal: group:acl-nodes, " + issuer + ", names: ['acl_*_user']}",
-		"an empty name":        "{principal: group:acl-nodes, " + issuer + ", names: ['']}",
-		"edge whitespace":      "{principal: group:acl-nodes, " + issuer + ", names: [' acl_user_*']}",
-		"a grant to a client":  "{principal: group:acl-nodes, " + issuer + ", names: [acl_user_*], grants: [client:node]}",
-		"a grant to a user":    "{principal: group:acl-nodes, " + issuer + ", names: [acl_user_*], grants: ['subject:x|y']}",
-		"an unknown key":       "{principal: group:acl-nodes, " + issuer + ", names: [acl_user_*], verbs: [use]}",
-		"a name twice":         "{principal: group:acl-nodes, " + issuer + ", names: [acl_user_*, acl_user_*]}",
-		"a long name":          "{principal: group:acl-nodes, " + issuer + ", names: [" + strings.Repeat("n", 201) + "]}",
-		"a grant twice":        "{principal: group:acl-nodes, " + issuer + ", names: [acl_user_*], grants: [role:a, role:a]}",
-		"a grant's whitespace": "{principal: group:acl-nodes, " + issuer + ", names: [acl_user_*], grants: ['role:a ']}",
-	} {
-		if _, err := Parse([]byte(rule(r))); err == nil || !strings.Contains(err.Error(), "scoped_admins") && name != "an unknown key" {
-			t.Errorf("%s: %v", name, err)
-		}
-	}
-}
-
 func TestCreateGone(t *testing.T) {
 	_, err := Parse([]byte(good + "  create:\n    - {principal: role:analysts, names: [\"*\"]}\n"))
 	if err == nil || !strings.Contains(err.Error(), "policy.create is gone") {

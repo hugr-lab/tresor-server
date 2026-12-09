@@ -15,77 +15,15 @@ import (
 // ManageVerbs are the administrators' verbs on a secret; `use` comes from a grant only.
 var ManageVerbs = []string{"update", "delete", "annotate", "grant"}
 
-// Policy is the configured admins, scoped admins and actors.
+// Policy is the configured admins and actors.
 type Policy struct {
 	admins []string
-	scoped []config.ScopedAdmin
 	actors []config.ActorRule
 }
 
 // New is the policy configured.
 func New(p config.Policy) *Policy {
-	return &Policy{admins: p.Admins, scoped: p.ScopedAdmins, actors: p.Actors}
-}
-
-// scopedRules are the scoped administrators' rules the caller holds (spec 041): calling directly - never a server
-// acting for a user - with the rule's principal, from the rule's issuer.
-func (p *Policy) scopedRules(c *auth.Caller) []config.ScopedAdmin {
-	if c == nil || c.Actor != "" {
-		return nil
-	}
-	var out []config.ScopedAdmin
-	for _, a := range p.scoped {
-		if c.Has(a.Principal) && (a.Issuer == "" || config.IssuerKey(a.Issuer) == config.IssuerKey(c.Issuer)) {
-			out = append(out, a)
-		}
-	}
-	return out
-}
-
-// ScopedAdmin says whether the caller administers the secret name as a scoped administrator (spec 041). Its
-// management verbs are for a secret of plain material only, which the API decides: the policy sees no params.
-func (p *Policy) ScopedAdmin(c *auth.Caller, name string) bool {
-	for _, a := range p.scopedRules(c) {
-		if slices.ContainsFunc(a.Names, func(pattern string) bool { return NameMatches(pattern, name) }) {
-			return true
-		}
-	}
-	return false
-}
-
-// ScopedGrant says whether the caller, as a scoped administrator of the secret name, may give `use` on it to
-// principal - or take it back (spec 041).
-func (p *Policy) ScopedGrant(c *auth.Caller, name, principal string) bool {
-	for _, a := range p.scopedRules(c) {
-		if slices.ContainsFunc(a.Names, func(pattern string) bool { return NameMatches(pattern, name) }) &&
-			slices.Contains(a.Grants, principal) {
-			return true
-		}
-	}
-	return false
-}
-
-// CreatePatterns are the name patterns the caller creates secrets by as a scoped administrator (spec 041): whoami's
-// permissions.create when it is no administrator. None for anyone else.
-func (p *Policy) CreatePatterns(c *auth.Caller) []string {
-	var out []string
-	for _, a := range p.scopedRules(c) {
-		for _, pattern := range a.Names {
-			if !slices.Contains(out, pattern) {
-				out = append(out, pattern)
-			}
-		}
-	}
-	return out
-}
-
-// NameMatches: a pattern is an exact name, or a prefix ending in `*` that matches every name it begins (a `/`
-// too).
-func NameMatches(pattern, name string) bool {
-	if prefix, ok := strings.CutSuffix(pattern, "*"); ok {
-		return strings.HasPrefix(name, prefix)
-	}
-	return pattern == name
+	return &Policy{admins: p.Admins, actors: p.Actors}
 }
 
 // IsAdmin says whether one of the caller's principals is an administrator's.

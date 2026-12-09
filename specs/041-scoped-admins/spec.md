@@ -1,8 +1,18 @@
 # Spec 041: scoped administrators - some secrets, plain material, grants to listed principals
 
-- **Status**: accepted
+- **Status**: withdrawn (2026-12-09, before any release)
 - **Date**: 2026-12-09
 - **Author**: tresor-server
+
+## Withdrawn
+
+Reverted before any release (the owner, 2026-12-09). tresor-server is a secrets service of its own: it knows
+nothing about duckdb-acl's or hugr's nodes, and grows no feature for one consumer. And the right to manage some
+secrets is a grant, as `use` is: it belongs in the state, written by administrators, not in the service's
+configuration, which keeps only the root of trust (`policy.admins`, `policy.actors`). If delegated
+administration is ever needed, it comes as a spec of its own.
+
+The design below is kept as it was, for the record.
 
 ## Summary
 

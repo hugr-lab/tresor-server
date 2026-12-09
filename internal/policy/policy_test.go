@@ -102,43 +102,6 @@ func TestActorByRole(t *testing.T) {
 	}
 }
 
-// spec 041: a scoped administrator's rule - its principal from its issuer, calling directly, the names it matches,
-// the principals it may grant to
-func TestScopedAdmin(t *testing.T) {
-	p := New(config.Policy{Admins: []string{"role:secrets_admin"}, ScopedAdmins: []config.ScopedAdmin{
-		{Principal: "group:acl-nodes", Issuer: "https://idp.example/", Names: []string{"acl_user_*", "acl_exact"}, Grants: []string{"group:acl-nodes"}},
-		{Principal: "group:acl-nodes", Issuer: "https://idp.example", Names: []string{"acl_user_*", "acl_more_*"}},
-	}})
-	node := &auth.Caller{Issuer: "https://idp.example", Principals: []string{"group:acl-nodes", "client:node"}, Service: true}
-	for name, want := range map[string]bool{"acl_user_ann": true, "acl_user_": true, "acl_user_a/b": true, "acl_exact": true,
-		"acl_more_x": true, "acl_exactly": false, "acl_use": false, "ACL_USER_ann": false, "lake": false} {
-		if p.ScopedAdmin(node, name) != want {
-			t.Errorf("%s: want %v", name, want)
-		}
-	}
-	if !p.ScopedGrant(node, "acl_user_ann", "group:acl-nodes") || p.ScopedGrant(node, "acl_user_ann", "role:analysts") ||
-		p.ScopedGrant(node, "acl_more_x", "group:acl-nodes") || p.ScopedGrant(node, "lake", "group:acl-nodes") {
-		t.Error("grants: the principals of a rule that matches the name")
-	}
-	if got := p.CreatePatterns(node); !slices.Equal(got, []string{"acl_user_*", "acl_exact", "acl_more_*"}) {
-		t.Errorf("the create patterns: %v", got)
-	}
-	elsewhere := &auth.Caller{Issuer: "https://elsewhere.example", Principals: []string{"group:acl-nodes"}}
-	if p.ScopedAdmin(elsewhere, "acl_user_ann") || len(p.CreatePatterns(elsewhere)) != 0 {
-		t.Error("the group from another issuer")
-	}
-	// under a delegation grant: never - neither the user's principals nor the server's
-	acting := &auth.Caller{Issuer: "https://idp.example", Principals: []string{"group:acl-nodes"}, Actor: "client:node",
-		ActorIssuer: "https://idp.example", ActorPrincipals: []string{"group:acl-nodes", "client:node"}}
-	if p.ScopedAdmin(acting, "acl_user_ann") || p.ScopedGrant(acting, "acl_user_ann", "group:acl-nodes") || len(p.CreatePatterns(acting)) != 0 {
-		t.Error("a scoped administrator through a server")
-	}
-	// no administrator: no management verb from the policy itself, no create, no admin
-	if p.IsAdmin(node) || p.MayCreate(node) || len(p.Verbs(node, &state.Secret{Name: "acl_user_ann"})) != 0 {
-		t.Error("a scoped administrator is no administrator")
-	}
-}
-
 func TestPrincipals(t *testing.T) {
 	for p, want := range map[string][2]bool{
 		"role:a": {true, true}, "group:g": {true, true}, "subject:iss|x": {false, true}, "client:c": {false, true},
