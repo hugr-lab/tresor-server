@@ -130,6 +130,18 @@ func (s *Server) adminService(w http.ResponseWriter, r *http.Request) {
 		}
 		actors = append(actors, actor)
 	}
+	// spec 041: who administers which names, and whom they may grant to
+	scoped := []map[string]any{}
+	for _, a := range cfg.Policy.ScopedAdmins {
+		rule := map[string]any{"principal": a.Principal, "names": a.Names, "grants": a.Grants}
+		if a.Grants == nil {
+			rule["grants"] = []string{}
+		}
+		if a.Issuer != "" {
+			rule["issuer"] = a.Issuer
+		}
+		scoped = append(scoped, rule)
+	}
 	// what discovery says, and token_exchange only where an issuer has an exchange client
 	caps := []string{}
 	for name, on := range capabilities {
@@ -153,7 +165,7 @@ func (s *Server) adminService(w http.ResponseWriter, r *http.Request) {
 		"version":   s.console.Version, "protocol": Protocol, "environment": cfg.UI.Environment,
 		"capabilities": caps,
 		"state":        cfg.State.Kind, "kek": kek, "issuers": issuers, "sources": sources,
-		"policy": map[string]any{"admins": cfg.Policy.Admins, "actors": actors},
+		"policy": map[string]any{"admins": cfg.Policy.Admins, "actors": actors, "scoped_admins": scoped},
 		"audit":  auditLevel,
 		"ready":  map[string]any{"ready": ready, "checks": checks},
 	})

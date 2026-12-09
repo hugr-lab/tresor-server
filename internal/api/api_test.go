@@ -70,6 +70,8 @@ policy:
     - {principal: client:other-node, verbs: [use]}
     - {principal: client:pinned, issuer: https://elsewhere.example, verbs: [use]}
     - {principal: role:hugr_node, issuer: ` + idp.URL + `, verbs: [use]}
+  scoped_admins:
+    - {principal: client:acl-node, issuer: ` + idp.URL + `, names: [acl_user_*, acl_exact], grants: [role:acl_nodes]}
 `))
 	if err != nil {
 		t.Fatal(err)

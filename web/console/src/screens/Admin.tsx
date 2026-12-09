@@ -313,6 +313,7 @@ export function Service() {
           <div className="flex flex-wrap gap-1.5">{s.capabilities.map((c) => <span key={c} className="chip bg-soft font-mono font-normal">{c}</span>)}</div>
           <dl className="m-0 grid grid-cols-[160px_minmax(0,1fr)] gap-x-4 gap-y-2 text-[13px]">
             <dt className="text-muted">Administrators</dt><dd className="m-0 font-mono">{s.policy.admins.join(', ')}</dd>
+            {(s.policy.scoped_admins ?? []).length > 0 && <><dt className="text-muted">Scoped administrators</dt><dd className="m-0 min-w-0 break-all font-mono">{(s.policy.scoped_admins ?? []).map((a) => `${a.principal}${a.issuer ? ` from ${a.issuer}` : ''}: ${a.names.join(', ')}${a.grants.length ? ` (grants use to ${a.grants.join(', ')})` : ''}`).join('; ')}</dd></>}
             <dt className="text-muted">Actors</dt><dd className="m-0 min-w-0 break-all font-mono">{s.policy.actors.map((a) => `${a.principal}${a.issuer ? ` from ${a.issuer}` : ''} (${a.verbs.join(', ')})`).join('; ') || '—'}</dd>
             <dt className="text-muted">Audit</dt><dd className="m-0">{s.audit}</dd>
           </dl>
