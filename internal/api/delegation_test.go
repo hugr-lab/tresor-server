@@ -150,10 +150,10 @@ func TestDelegation(t *testing.T) {
 // spec 031: one rule for every node group - a service whose token carries the role acts for users
 func TestActorByRole(t *testing.T) {
 	f := newFixture(t, "")
-	groupA := f.idp.Service(t, "duckdb-secrets", "group-a", "hugr_node")
-	groupB := f.idp.Service(t, "duckdb-secrets", "group-b", "hugr_node")
+	groupA := f.idp.Service(t, "duckdb-secrets", "group-a", "query_node")
+	groupB := f.idp.Service(t, "duckdb-secrets", "group-b", "query_node")
 	f.do("PUT", "/v1/secrets/lake", f.etl, s3Secret)
-	f.do("PUT", "/v1/secrets/lake/grants/n", f.etl, `{"principal":"role:hugr_node","verbs":["use"]}`)
+	f.do("PUT", "/v1/secrets/lake/grants/n", f.etl, `{"principal":"role:query_node","verbs":["use"]}`)
 	for name, node := range map[string]string{"a": groupA, "b": groupB} {
 		g, r := f.grantFor(node, f.alice)
 		if g == "" || r.json(t)["actor"] != "client:group-"+name {
@@ -173,7 +173,7 @@ func TestActorByRole(t *testing.T) {
 		t.Fatalf("the grant without the role: %d", m.status)
 	}
 	// a person with the role is no actor
-	person := f.idp.Person(t, "duckdb-secrets", "hugr_node")
+	person := f.idp.Person(t, "duckdb-secrets", "query_node")
 	if _, r := f.grantFor(person, f.alice); r.status != 403 || r.problemType(t) != "actor_not_allowed" {
 		t.Fatalf("a person with the role as actor: %d", r.status)
 	}

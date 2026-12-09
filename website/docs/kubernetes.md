@@ -170,7 +170,7 @@ config:
       discovery_token_file: /var/run/tresor/cluster/token
       service: {claim: kubernetes.io, client_claim: sub}     # a ServiceAccount is a service: client:system:serviceaccount:<ns>:<name>
   policy:
-    admins: ["client:system:serviceaccount:hugr:hugr-init"]
+    admins: ["client:system:serviceaccount:platform:installer"]
 ```
 
 - **The issuer's discovery**: the API server serves it to authenticated accounts. Bind the service's account to
@@ -183,7 +183,7 @@ config:
   Verified offline (the issuer's keys): a deleted account's token holds until its `exp` - keep it short.
 - **Who**: an administrator is all-or-nothing - list the one account, in its own namespace: whoever creates pods
   there acts as it. With another issuer beside the cluster's, name it by its subject -
-  `subject:<the cluster's issuer>|system:serviceaccount:hugr:hugr-init` - a `client:` name is not tied to an
+  `subject:<the cluster's issuer>|system:serviceaccount:platform:installer` - a `client:` name is not tied to an
   issuer, and another issuer's client of that name would pass for it.
 - **The CA** is read once: a rotation of the cluster's CA reaches the service at its restart.
 
@@ -202,7 +202,7 @@ config:
   state:
     dsn: "host={{ .Values.global.database.host }} dbname=tresor sslmode=verify-full"
   policy:
-    admins: ["subject:{{ .Values.global.clusterIssuer }}|system:serviceaccount:{{ .Release.Namespace }}:hugr-init"]
+    admins: ["subject:{{ .Values.global.clusterIssuer }}|system:serviceaccount:{{ .Release.Namespace }}:installer"]
 ```
 
 Off by default: with it, a literal `{{` in `config` is written `{{ "{{" }}`. Only the values are rendered: the

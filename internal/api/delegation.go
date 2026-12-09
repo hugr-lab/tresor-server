@@ -4,7 +4,7 @@ package api
 // policy) exchanges a user's token for a grant and then calls with its own token plus the grant. A grant
 // proves "this request is for user X's session". `use` is the ACTOR's own - the user gets nothing beyond what
 // an admin granted the server; management passes through only for a user who is an admin, and only the
-// verbs the actor policy lists (administration through a duckdb-acl node).
+// verbs the actor policy lists (administration through a server acting for users).
 
 // Grants are kept in the state store (spec 002), for every replica to honour: keyed by the SHA-256 of their
 // id - a bearer credential, never stored - with the user's subject token and minted tokens sealed.

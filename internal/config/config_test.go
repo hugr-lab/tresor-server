@@ -30,7 +30,7 @@ func TestGood(t *testing.T) {
 	}
 	// spec 031: an actor by role, from one of the issuers
 	if _, err := Parse([]byte(strings.Replace(good, "{principal: client:node, verbs: [use]}",
-		"{principal: role:hugr_node, issuer: http://127.0.0.1:18080/realms/tresor, verbs: [use]}", 1))); err != nil {
+		"{principal: role:query_node, issuer: http://127.0.0.1:18080/realms/tresor, verbs: [use]}", 1))); err != nil {
 		t.Fatalf("an actor by role: %v", err)
 	}
 	if len(cfg.Issuers[0].Algorithms) != 2 {
@@ -56,9 +56,9 @@ func TestRefused(t *testing.T) {
 		"an actor's unknown verb":      strings.Replace(good, "verbs: [use]", "verbs: [use, fly]", 1),
 		"the old create policy":        good + "  create:\n    - {principal: role:analysts, names: [\"*\"]}\n",
 		"a group as an actor":          strings.Replace(good, "client:node", "group:nodes", 1),
-		"an actor by role, no issuer":  strings.Replace(good, "client:node", "role:hugr_node", 1),
+		"an actor by role, no issuer":  strings.Replace(good, "client:node", "role:query_node", 1),
 		"an actor by role, an unknown issuer": strings.Replace(good, "{principal: client:node, verbs: [use]}",
-			"{principal: role:hugr_node, issuer: https://elsewhere.example, verbs: [use]}", 1),
+			"{principal: role:query_node, issuer: https://elsewhere.example, verbs: [use]}", 1),
 		"a role rule with a bad pattern": strings.Replace(good, "audience: duckdb-secrets", "audience: duckdb-secrets\n    role_rules: [{subject: '[', roles: [nodes]}]", 1),
 		"a role rule with no roles":      strings.Replace(good, "audience: duckdb-secrets", "audience: duckdb-secrets\n    role_rules: [{subject: 'spiffe://corp/*', roles: []}]", 1),
 		"a role rule's prefixed role":    strings.Replace(good, "audience: duckdb-secrets", "audience: duckdb-secrets\n    role_rules: [{subject: 'spiffe://corp/*', roles: ['role:nodes']}]", 1),

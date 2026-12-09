@@ -63,7 +63,7 @@ func (p *Policy) ActorAllowed(client, issuer string, principals []string) bool {
 // Verbs is what the caller may do with sec (specs/009): `use` when a grant names one of its roles or groups,
 // and the management verbs for an admin (an admin role implies no `use`). Under a delegation grant `use` is
 // the ACTOR's (a user gets nothing beyond what the server was granted), and a management verb passes only
-// for a user who is an admin, when the actor policy lists it - administration through a duckdb-acl node.
+// for a user who is an admin, when the actor policy lists it - administration through a server acting for users.
 func (p *Policy) Verbs(c *auth.Caller, sec *state.Secret) []string {
 	out := []string{} // a list, never null
 	if c.Actor != "" {

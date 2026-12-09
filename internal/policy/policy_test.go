@@ -70,21 +70,21 @@ func TestVerbs(t *testing.T) {
 func TestActorByRole(t *testing.T) {
 	p := New(config.Policy{Admins: []string{"role:secrets_admin"}, Actors: []config.ActorRule{
 		{Principal: "client:special", Verbs: []string{"use", "create"}, Issuer: "https://idp.example"},
-		{Principal: "role:hugr_node", Verbs: []string{"use"}, Issuer: "https://idp.example/"},
+		{Principal: "role:query_node", Verbs: []string{"use"}, Issuer: "https://idp.example/"},
 	}})
-	node := []string{"role:hugr_node", "client:node-a"}
+	node := []string{"role:query_node", "client:node-a"}
 	for name, c := range map[string]struct {
 		client, issuer string
 		principals     []string
 		want           []string
 	}{
 		"a service with the role":                {"client:node-a", "https://idp.example", node, []string{"use"}},
-		"another service with the role":          {"client:node-b", "https://idp.example/", []string{"role:hugr_node", "client:node-b"}, []string{"use"}},
+		"another service with the role":          {"client:node-b", "https://idp.example/", []string{"role:query_node", "client:node-b"}, []string{"use"}},
 		"the role from another issuer":           {"client:node-a", "https://elsewhere.example", node, nil},
 		"a service without the role":             {"client:node-c", "https://idp.example", []string{"client:node-c"}, nil},
-		"the role, but not a service":            {"", "https://idp.example", []string{"role:hugr_node"}, nil},
-		"a client rule wins over the role":       {"client:special", "https://idp.example", []string{"role:hugr_node", "client:special"}, []string{"use", "create"}},
-		"a group of the same name is not a role": {"client:node-d", "https://idp.example", []string{"group:hugr_node"}, nil},
+		"the role, but not a service":            {"", "https://idp.example", []string{"role:query_node"}, nil},
+		"a client rule wins over the role":       {"client:special", "https://idp.example", []string{"role:query_node", "client:special"}, []string{"use", "create"}},
+		"a group of the same name is not a role": {"client:node-d", "https://idp.example", []string{"group:query_node"}, nil},
 	} {
 		if got := p.ActorVerbs(c.client, c.issuer, c.principals); !slices.Equal(got, c.want) {
 			t.Errorf("%s: %v, want %v", name, got, c.want)
@@ -93,7 +93,7 @@ func TestActorByRole(t *testing.T) {
 	// under a grant: the role actor's use, a user's admin role gives no create through it
 	user := &auth.Caller{Principals: []string{"role:analysts"}, Actor: "client:node-a", ActorIssuer: "https://idp.example",
 		ActorPrincipals: node}
-	sec := &state.Secret{Grants: []state.Grant{{Principal: "role:hugr_node", Verbs: []string{"use"}}}}
+	sec := &state.Secret{Grants: []state.Grant{{Principal: "role:query_node", Verbs: []string{"use"}}}}
 	if got := p.Verbs(user, sec); !slices.Equal(got, []string{"use"}) {
 		t.Errorf("through a node by role: %v", got)
 	}

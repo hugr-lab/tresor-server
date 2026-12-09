@@ -790,7 +790,7 @@ type Issuer struct {
 	// Keycloak's offline_access, uma_authorization, default-roles-*.
 	IgnoreRoles []string `yaml:"ignore_roles"`
 	// RoleRules give roles by the token's subject (spec 038): a workload whose IdP carries no roles - SPIRE's
-	// JWT-SVIDs, spiffe://corp/hugr/node/* - gets them from the operator's configuration, never a caller's.
+	// JWT-SVIDs, spiffe://corp/query/node/* - gets them from the operator's configuration, never a caller's.
 	RoleRules   []RoleRule `yaml:"role_rules"`
 	GroupsClaim string     `yaml:"groups_claim"`
 	Algorithms  []string   `yaml:"algorithms"`
@@ -858,7 +858,7 @@ type Policy struct {
 	Admins []string `yaml:"admins"`
 	// Actors are the servers allowed to act for users (delegation grants). Under a grant `use` is the actor's
 	// own (what an admin granted the server); a management verb listed here passes through the server only for
-	// a user who is an admin themselves - administration through a duckdb-acl node (specs/009).
+	// a user who is an admin themselves - administration through a server acting for users (specs/009).
 	Actors []ActorRule `yaml:"actors"`
 	// Create is gone (specs/009): kept only to refuse a config that still has it, with a word on why
 	Create any `yaml:"create"`
