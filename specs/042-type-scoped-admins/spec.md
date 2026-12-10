@@ -81,13 +81,9 @@ What such an administrator may do:
 - **It manages only plain secrets.** A secret of its type that is not plain is none of its business. Nor is a
   secret whose params do not open: a store hands a write such an entry without params. What the scoped
   administrator writes itself always opens, with `{}` at least.
-- **It manages only secrets nobody granted.** A grant is an act of an administrator of every secret, because a
-  type's administrator grants nothing. So a secret with a grant of its own, whoever wrote it, belongs to the
-  administrators of every secret (found in review).
-  - Without this rule, a replace would hand that grant's readers material, a scope and an endpoint chosen by the
-    type's administrator.
-  - The readers of an ungranted secret come only from its type's rule, which those administrators set for the
-    type.
+- **Every plain secret of its types is its own, granted or not.** The owner decided this on 2026-12-10: an
+  administrator of a type is one. A replace keeps the secret's grants, so their readers read what it wrote. The
+  review proposed leaving granted secrets to administrators of every secret; the owner declined.
   - A list or a descriptor opens no params, so the verbs it shows may overstate (tresor specs/057). The write
     then decides.
 - **A replace stays within its types.** A `PUT` over a secret of another type is refused, and so is one that would
@@ -147,12 +143,11 @@ It also adds `permissions.create: {"types": [...]}`. The conformance tests are `
   another team's vault path, and a rule or a grant would let its readers fetch that path. So a type's
   administrator writes material as written. Per-entry reference prefixes are a possible follow-up.
 - **No `grant`.** A type's administrator cannot widen who reads what it writes. Only a rule or a grant does that,
-  and only administrators set those. It cannot reach readers that an administrator chose for one secret either: a
-  granted secret is not its to replace or drop.
-- **A rule and a type's administrator together.** Every secret of the type, whoever writes it, reaches the rule's
-  readers. DuckDB picks a secret by its scope, so a type's administrator can steer what those readers' queries
-  use. Give a type to an administrator, with a rule on it, only for secrets that are that administrator's own
-  records, such as a service's users. Do not do it for credentials that people's queries pick by scope.
+  and only administrators set those.
+- **A type is given whole.** Every secret of the type is in its administrator's hands: what it holds, its scope,
+  and so what its readers' queries use, since DuckDB picks a secret by its scope. That covers a secret an
+  administrator of every secret wrote and granted. Give a type to an administrator, with a rule on it, as you
+  would give every secret of that type.
 - **A null `types` is refused.** `types:`, `types: ~` or `null` would otherwise read as "no types", which means
   every secret. Both the file's decoder and the environment's refuse it (found in review).
 - **Fail closed.** If the store fails to read the rules, the request fails. A rule whose row does not verify is
@@ -185,9 +180,8 @@ It also adds `permissions.create: {"types": [...]}`. The conformance tests are `
     replace with a reference.
   - **What it may not do.** It holds no `grant` and no `use`. A replace is refused when it would leave its types.
     An administrator's secret of another type stays out of its reach. A secret of its type that is not plain,
-    or whose params do not open, is neither managed nor dropped. A bare secret it wrote stays its own. A secret
-    of its type that an administrator granted, or one of its own once granted, is not its to replace, drop or
-    annotate.
+    or whose params do not open, is neither managed nor dropped. A bare secret it wrote stays its own. A granted
+    secret of its type is its to replace, and the grant and its readers stay; it still lists no grants.
   - **Through servers.** It works through a server that passes the verbs on and is refused through one that
     does not.
   - **Rules.** A rule gives `use` on existing and new secrets and under a delegation grant, at the grant's
