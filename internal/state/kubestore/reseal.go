@@ -10,10 +10,10 @@ import (
 )
 
 // Reseal moves every resource sealed or authenticated under another data key to the active one (spec 018): the
-// secrets and variables, the delegation grants and their minted tokens - their material opened and sealed again
-// with the same AAD - and the actors' counters and the installation's mark, MACed anew. The version and the
-// times are kept; each move is an update at the resourceVersion read, and only of a resource that verifies
-// (what does not is logged and counted as skipped).
+// secrets, the variables and the use-by-type rules, the delegation grants and their minted tokens - their material
+// opened and sealed again with the same AAD - and the actors' counters and the installation's mark, MACed anew. The
+// version and the times are kept; each move is an update at the resourceVersion read, and only of a resource that
+// verifies (what does not is logged and counted as skipped).
 func (s *Store) Reseal(ctx context.Context) (moved, skipped int, err error) {
 	active, err := s.envelope.ActiveID(ctx)
 	if err != nil {
@@ -53,7 +53,7 @@ func (s *Store) Reseal(ctx context.Context) (moved, skipped int, err error) {
 		return id, out, err == nil, err
 	}
 
-	for _, st := range []*Store{s, s.vars} {
+	for _, st := range s.namespaces() {
 		all, err := st.secrets.list(ctx, "")
 		if err != nil {
 			return moved, skipped, err
@@ -235,7 +235,7 @@ func (s *Store) RowsBehind(ctx context.Context, active string) (int, error) {
 
 // eachDataKeyID calls fn with the data key of every resource that names one.
 func (s *Store) eachDataKeyID(ctx context.Context, fn func(string)) error {
-	for _, st := range []*Store{s, s.vars} {
+	for _, st := range s.namespaces() {
 		all, err := st.secrets.list(ctx, "")
 		if err != nil {
 			return err

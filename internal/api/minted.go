@@ -253,13 +253,22 @@ func (s *Server) checkMinted(token *mint.Token, audience string) error {
 	return nil
 }
 
-// grantGenerators are the generators of every dynamic secret the actor may use (spec 023; the token_exchange
-// alias's too): what a grant's exchange mints now, and the claims it keeps.
+// grantGenerators are the generators of every dynamic secret the actor may use - by a grant, or the use-by-type
+// rule of its type (spec 042) - (spec 023; the token_exchange alias's too): what a grant's exchange mints now,
+// and the claims it keeps.
 func (s *Server) grantGenerators(ctx context.Context, actor *auth.Caller) []*generator {
 	secrets, err := s.store.List(ctx)
 	if err != nil {
 		s.log.Error("store read failed", "error", err.Error())
 		return nil // minted lazily from the subject token, while it lives
+	}
+	rules := typeRules{}
+	if types, err := s.store.Types().List(ctx); err != nil {
+		s.log.Error("store read failed", "error", err.Error()) // by grants only: what a rule gives is made lazily
+	} else {
+		for _, t := range types {
+			rules[t.Name] = t.Grants
+		}
 	}
 	var out []*generator
 	// the variables too (spec 024): a variable's generators are as a secret's
@@ -287,7 +296,8 @@ func (s *Server) grantGenerators(ctx context.Context, actor *auth.Caller) []*gen
 		}
 	}
 	for _, listed := range secrets {
-		if isDynamic(listed) && policy.Usable(listed, actor.Principals) {
+		if isDynamic(listed) && (policy.Usable(listed, actor.Principals) ||
+			policy.UsableByRule(rules[listed.Type], actor.Principals)) {
 			sec, err := s.store.Get(ctx, listed.Name) // a list carries no params: the generators are in them
 			if err != nil {
 				s.log.Error("store read failed", "secret", listed.Name, "error", err.Error())

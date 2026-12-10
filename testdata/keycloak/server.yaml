@@ -21,6 +21,11 @@ issuers:
 policy:
   # only admins manage secrets and grant their use, to roles and groups (tresor specs/009); the etl service
   # is one, for the conformance suite
-  admins: [role:secrets_admin, client:etl]
+  admins:
+    - role:secrets_admin
+    - client:etl
+    # an administrator of one type (spec 042, tresor specs/057): tresor's scoped_admin.test and
+    # scoped_admin_limits.test, with the realm's scoped-admin client
+    - {principal: client:scoped-admin, issuer: http://127.0.0.1:18480/realms/tresor, types: [http]}
   actors:                                    # servers that may act for users (tresor specs/007, 009)
     - {principal: client:acl-node, verbs: [use, create, update, delete, annotate, grant]}   # admins manage through it

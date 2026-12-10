@@ -1,7 +1,9 @@
 package config
 
 import (
+	"encoding/json"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -30,7 +32,7 @@ func TestGood(t *testing.T) {
 	}
 	// spec 031: an actor by role, from one of the issuers
 	if _, err := Parse([]byte(strings.Replace(good, "{principal: client:node, verbs: [use]}",
-		"{principal: role:hugr_node, issuer: http://127.0.0.1:18080/realms/tresor, verbs: [use]}", 1))); err != nil {
+		"{principal: role:query_node, issuer: http://127.0.0.1:18080/realms/tresor, verbs: [use]}", 1))); err != nil {
 		t.Fatalf("an actor by role: %v", err)
 	}
 	if len(cfg.Issuers[0].Algorithms) != 2 {
@@ -56,9 +58,9 @@ func TestRefused(t *testing.T) {
 		"an actor's unknown verb":      strings.Replace(good, "verbs: [use]", "verbs: [use, fly]", 1),
 		"the old create policy":        good + "  create:\n    - {principal: role:analysts, names: [\"*\"]}\n",
 		"a group as an actor":          strings.Replace(good, "client:node", "group:nodes", 1),
-		"an actor by role, no issuer":  strings.Replace(good, "client:node", "role:hugr_node", 1),
+		"an actor by role, no issuer":  strings.Replace(good, "client:node", "role:query_node", 1),
 		"an actor by role, an unknown issuer": strings.Replace(good, "{principal: client:node, verbs: [use]}",
-			"{principal: role:hugr_node, issuer: https://elsewhere.example, verbs: [use]}", 1),
+			"{principal: role:query_node, issuer: https://elsewhere.example, verbs: [use]}", 1),
 		"a role rule with a bad pattern": strings.Replace(good, "audience: duckdb-secrets", "audience: duckdb-secrets\n    role_rules: [{subject: '[', roles: [nodes]}]", 1),
 		"a role rule with no roles":      strings.Replace(good, "audience: duckdb-secrets", "audience: duckdb-secrets\n    role_rules: [{subject: 'spiffe://corp/*', roles: []}]", 1),
 		"a role rule's prefixed role":    strings.Replace(good, "audience: duckdb-secrets", "audience: duckdb-secrets\n    role_rules: [{subject: 'spiffe://corp/*', roles: ['role:nodes']}]", 1),
@@ -67,46 +69,6 @@ func TestRefused(t *testing.T) {
 	for name, doc := range cases {
 		if _, err := Parse([]byte(doc)); err == nil {
 			t.Errorf("%s: accepted", name)
-		}
-	}
-}
-
-// spec 041: a scoped administrator - a principal pinned to one of the issuers, names exact or a prefix, grants to
-// roles and groups
-func TestScopedAdmins(t *testing.T) {
-	rule := func(r string) string { return good + "  scoped_admins:\n    - " + r + "\n" }
-	const issuer = "issuer: http://127.0.0.1:18080/realms/tresor"
-	ok := rule("{principal: group:acl-nodes, " + issuer + ", names: [acl_user_*, acl_exact], grants: [group:acl-nodes]}")
-	cfg, err := Parse([]byte(ok))
-	if err != nil {
-		t.Fatalf("a scoped administrator: %v", err)
-	}
-	if a := cfg.Policy.ScopedAdmins; len(a) != 1 || a[0].Principal != "group:acl-nodes" || len(a[0].Names) != 2 || a[0].Grants[0] != "group:acl-nodes" {
-		t.Fatalf("read as %+v", a)
-	}
-	if _, err := Parse([]byte(rule("{principal: 'subject:http://127.0.0.1:18080/realms/tresor|sa-node', names: [acl_user_*]}"))); err != nil {
-		t.Fatalf("a subject names its issuer: %v", err)
-	}
-	for name, r := range map[string]string{
-		"no issuer":            "{principal: group:acl-nodes, names: [acl_user_*]}",
-		"an unknown issuer":    "{principal: group:acl-nodes, issuer: https://elsewhere.example, names: [acl_user_*]}",
-		"a bad principal":      "{principal: acl-nodes, " + issuer + ", names: [acl_user_*]}",
-		"an admin already":     "{principal: role:secrets_admin, " + issuer + ", names: [acl_user_*]}",
-		"no names":             "{principal: group:acl-nodes, " + issuer + ", names: []}",
-		"every name":           "{principal: group:acl-nodes, " + issuer + ", names: ['*']}",
-		"a * inside":           "{principal: group:acl-nodes, " + issuer + ", names: ['acl_*_user']}",
-		"an empty name":        "{principal: group:acl-nodes, " + issuer + ", names: ['']}",
-		"edge whitespace":      "{principal: group:acl-nodes, " + issuer + ", names: [' acl_user_*']}",
-		"a grant to a client":  "{principal: group:acl-nodes, " + issuer + ", names: [acl_user_*], grants: [client:node]}",
-		"a grant to a user":    "{principal: group:acl-nodes, " + issuer + ", names: [acl_user_*], grants: ['subject:x|y']}",
-		"an unknown key":       "{principal: group:acl-nodes, " + issuer + ", names: [acl_user_*], verbs: [use]}",
-		"a name twice":         "{principal: group:acl-nodes, " + issuer + ", names: [acl_user_*, acl_user_*]}",
-		"a long name":          "{principal: group:acl-nodes, " + issuer + ", names: [" + strings.Repeat("n", 201) + "]}",
-		"a grant twice":        "{principal: group:acl-nodes, " + issuer + ", names: [acl_user_*], grants: [role:a, role:a]}",
-		"a grant's whitespace": "{principal: group:acl-nodes, " + issuer + ", names: [acl_user_*], grants: ['role:a ']}",
-	} {
-		if _, err := Parse([]byte(rule(r))); err == nil || !strings.Contains(err.Error(), "scoped_admins") && name != "an unknown key" {
-			t.Errorf("%s: %v", name, err)
 		}
 	}
 }
@@ -940,5 +902,65 @@ func TestMint(t *testing.T) {
 	t.Setenv("TRESOR_CONFIG", good)
 	if cfg, _, err := Load(""); err != nil || cfg.Mint.CacheTTLOr() != 30*time.Second {
 		t.Fatalf("from the environment: %v", err)
+	}
+}
+
+// spec 042: policy.admins takes an administrator of every secret (a text, or a mapping pinned to its issuer) or of
+// some types (a mapping with types)
+func TestTypeScopedAdmins(t *testing.T) {
+	const issuer = "http://127.0.0.1:18080/realms/tresor"
+	withAdmins := func(entries string) string {
+		return strings.Replace(good, "  admins: [role:secrets_admin]\n", "  admins:\n"+entries, 1)
+	}
+	cfg, err := Parse([]byte(withAdmins(`    - role:secrets_admin
+    - {principal: group:ops, issuer: ` + issuer + `}
+    - {principal: client:writer, issuer: ` + issuer + `/, types: [user_hash, http]}
+    - {principal: subject:` + issuer + `|alice, types: [s3]}
+`)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []Admin{{Principal: "role:secrets_admin"}, {Principal: "group:ops", Issuer: issuer},
+		{Principal: "client:writer", Issuer: issuer + "/", Types: []string{"user_hash", "http"}},
+		{Principal: "subject:" + issuer + "|alice", Types: []string{"s3"}}}
+	if !reflect.DeepEqual(cfg.Policy.Admins, want) {
+		t.Fatalf("the admins: %+v", cfg.Policy.Admins)
+	}
+	if cfg.Policy.Admins[0].Scoped() || cfg.Policy.Admins[1].Scoped() || !cfg.Policy.Admins[2].Scoped() {
+		t.Fatal("scoped: the entries with types only")
+	}
+	shown, _ := json.Marshal(cfg.Policy.Admins)
+	if string(shown) != `["role:secrets_admin",{"issuer":"`+issuer+`","principal":"group:ops"},`+
+		`{"issuer":"`+issuer+`/","principal":"client:writer","types":["user_hash","http"]},`+
+		`{"principal":"subject:`+issuer+`|alice","types":["s3"]}]` {
+		t.Fatalf("as the console shows them: %s", shown)
+	}
+
+	refused := map[string]string{
+		"no issuer":                `    - {principal: client:writer, types: [user_hash]}` + "\n",
+		"an unknown issuer":        `    - {principal: client:writer, issuer: https://elsewhere.example, types: [user_hash]}` + "\n",
+		"no types":                 `    - {principal: client:writer, issuer: ` + issuer + `, types: []}` + "\n",
+		"an upper-case type":       `    - {principal: client:writer, issuer: ` + issuer + `, types: [User_Hash]}` + "\n",
+		"a type with a space":      `    - {principal: client:writer, issuer: ` + issuer + `, types: ["user hash"]}` + "\n",
+		"an empty type":            `    - {principal: client:writer, issuer: ` + issuer + `, types: [""]}` + "\n",
+		"a service login":          `    - {principal: client:writer, issuer: ` + issuer + `, types: [tresor_service_login]}` + "\n",
+		"a key record":             `    - {principal: client:writer, issuer: ` + issuer + `, types: [tresor_unwrap_key]}` + "\n",
+		"a type twice":             `    - {principal: client:writer, issuer: ` + issuer + `, types: [http, http]}` + "\n",
+		"a bad principal":          `    - {principal: writer, issuer: ` + issuer + `, types: [http]}` + "\n",
+		"an unknown key":           `    - {principal: client:writer, issuer: ` + issuer + `, types: [http], names: [x]}` + "\n",
+		"an administrator already": "    - client:writer\n" + `    - {principal: client:writer, issuer: ` + issuer + `, types: [http]}` + "\n",
+		"listed twice":             `    - {principal: client:writer, issuer: ` + issuer + `, types: [http]}` + "\n" + `    - {principal: client:writer, issuer: ` + issuer + `/, types: [s3]}` + "\n",
+		"a list":                   "    - [client:writer]\n",
+		// null types is no list: never an administrator of every secret (review of spec 042)
+		"null types":            `    - {principal: client:writer, issuer: ` + issuer + `, types: ~}` + "\n",
+		"null types, spelled":   `    - {principal: client:writer, issuer: ` + issuer + `, types: null}` + "\n",
+		"types with no value":   "    - principal: client:writer\n      issuer: " + issuer + "\n      types:\n",
+		"null types, no issuer": "    - {principal: client:writer, types: ~}\n",
+		"types as a text":       `    - {principal: client:writer, issuer: ` + issuer + `, types: ''}` + "\n",
+	}
+	for name, entries := range refused {
+		if _, err := Parse([]byte(withAdmins(entries))); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
 	}
 }

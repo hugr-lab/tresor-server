@@ -63,15 +63,17 @@ issuers:
     roles_claim: realm_access.roles
     service: {claim: client_id}` + exchange + `
 policy:
-  admins: [role:secrets_admin, client:etl]
+  admins:
+    - role:secrets_admin
+    - client:etl
+    - {principal: client:writer, issuer: ` + idp.URL + `, types: [user_hash, http]}
+    - {principal: role:hash_writers, issuer: ` + idp.URL + `, types: [user_hash]}
   actors:
     - {principal: client:node, verbs: [use]}
     - {principal: client:admin-node, verbs: [use, create, update, delete, annotate, grant]}
     - {principal: client:other-node, verbs: [use]}
     - {principal: client:pinned, issuer: https://elsewhere.example, verbs: [use]}
-    - {principal: role:hugr_node, issuer: ` + idp.URL + `, verbs: [use]}
-  scoped_admins:
-    - {principal: client:acl-node, issuer: ` + idp.URL + `, names: [acl_user_*, acl_exact], grants: [role:acl_nodes]}
+    - {principal: role:query_node, issuer: ` + idp.URL + `, verbs: [use]}
 `))
 	if err != nil {
 		t.Fatal(err)

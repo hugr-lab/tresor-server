@@ -478,7 +478,7 @@ func TestMintUnwrap(t *testing.T) {
 // server that may create (for an administrator) but not update computes with no key it cannot manage
 func TestMintKeyWriterUpdate(t *testing.T) {
 	f := newFixture(t, "")
-	f.srv.policy = policy.New(config.Policy{Admins: []string{"role:secrets_admin"}, Actors: []config.ActorRule{
+	f.srv.policy = policy.New(config.Policy{Admins: []config.Admin{{Principal: "role:secrets_admin"}}, Actors: []config.ActorRule{
 		{Principal: "client:creator", Verbs: []string{"use", "create"}},
 		{Principal: "client:admin-node", Verbs: []string{"use", "create", "update", "delete", "annotate", "grant"}},
 	}})

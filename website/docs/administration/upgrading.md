@@ -29,7 +29,8 @@ title: Upgrading
    kubectl apply --server-side -f tresor-server/crds/
    ```
 
-   Variables (spec 004) brought `TresorVariable`: an install from before needs it, or the service does not start.
+   Variables (spec 004) brought `TresorVariable`, the use-by-type rules (spec 042) `TresorSecretType`: an install
+   from before needs them, or the service does not start.
 4. **The image**, in an upgrade of its own - not with a configuration change:
    - **Kubernetes**: `helm upgrade` with the new chart version (its `appVersion`) or `image.tag`. The
      `refsBeforeUpgrade` hook does not run when the image changes.

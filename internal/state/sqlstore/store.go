@@ -38,6 +38,7 @@ type Store struct {
 	closed   *atomic.Bool
 	ns       namespace
 	vars     *Store        // spec 004: the variables' namespace, on the same database
+	types    *Store        // spec 042: the use-by-type rules' namespace, on the same database
 	inst     *installation // spec 014: the database's id, in every MAC (shared with the variables' store)
 	checkMAC bool          // spec 014: rows' MACs checked (state.mac); written always
 	readOnly bool
@@ -70,7 +71,7 @@ func open(ctx context.Context, db *sql.DB, d Dialect, wrapper keys.KeyWrapper, o
 	s := &Store{db: db, d: d, log: opts.Log, migrated: &atomic.Bool{}, closed: &atomic.Bool{}, ns: secretsNS,
 		inst: &installation{}, checkMAC: opts.MAC, readOnly: opts.ReadOnly}
 	s.envelope = keys.NewEnvelope(wrapper, dataKeys{s}, opts.Keys)
-	defer s.linkVariables() // after the lease: the variables' store shares it
+	defer s.linkNamespaces() // after the lease: the variables' and the types' stores share it
 	if opts.ReadOnly {
 		if err := schemaCurrent(ctx, db, d); err != nil {
 			return nil, err
@@ -119,8 +120,8 @@ func (s *Store) migrateOnce(ctx context.Context) error {
 	return nil
 }
 
-// namespace is what one store keeps (spec 004): the secrets, or the variables - the same shape, tables of
-// their own, and an AAD of their own, so a sealed value never opens in the other.
+// namespace is what one store keeps (spec 004): the secrets, the variables, or the use-by-type rules (spec 042) -
+// the same shape, tables of their own, and an AAD of their own, so a sealed value never opens in another.
 type namespace struct {
 	entries, grants string // the tables
 	aad             string
@@ -129,18 +130,28 @@ type namespace struct {
 var (
 	secretsNS   = namespace{entries: "secrets", grants: "grants", aad: "tresor-server/params/1"}
 	variablesNS = namespace{entries: "variables", grants: "variable_grants", aad: "tresor-server/variable/1"}
+	typesNS     = namespace{entries: "secret_types", grants: "secret_type_grants", aad: "tresor-server/type/1"}
 )
 
-// linkVariables makes the variables' store: this one's database, envelope, lease and state.
-func (s *Store) linkVariables() {
+// linkNamespaces makes the variables' and the types' stores: this one's database, envelope, lease and state.
+func (s *Store) linkNamespaces() {
 	v := *s
 	v.ns, v.beforeWrite = variablesNS, nil
-	v.vars = &v
-	s.vars = &v
+	v.vars, v.types = &v, &v
+	t := *s
+	t.ns, t.beforeWrite = typesNS, nil
+	t.vars, t.types = &t, &t
+	s.vars, s.types = &v, &t
 }
 
 // Variables is the variables' namespace (spec 004). Closing it closes nothing: the database is this store's.
 func (s *Store) Variables() state.Store { return s.vars }
+
+// Types is the use-by-type rules' namespace (spec 042). Closing it closes nothing: the database is this store's.
+func (s *Store) Types() state.Store { return s.types }
+
+// namespaces are the stores of every namespace this one's database keeps: the secrets', the variables', the types'.
+func (s *Store) namespaces() []*Store { return []*Store{s, s.vars, s.types} }
 
 // q is a query for this namespace's tables ({entries}, {grants}), in the dialect's placeholders.
 func (s *Store) q(query string) string {
@@ -490,7 +501,7 @@ func (s *Store) Ping(ctx context.Context) error {
 
 func (s *Store) Close() error {
 	if s.ns != secretsNS {
-		return nil // the variables' store: the database is the secrets' store's
+		return nil // the variables' or the types' store: the database is the secrets' store's
 	}
 	if !s.closed.CompareAndSwap(false, true) {
 		return nil

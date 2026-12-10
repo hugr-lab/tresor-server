@@ -1,5 +1,5 @@
 // The console end to end (spec 010, d): sign-in at Keycloak, the secrets' life (create, show, replace keeping a
-// secret value, grant, delete), the references check, a non-administrator refused, the session ended and renewed
+// secret value, grant, delete), a use-by-type rule (spec 042), the references check, a non-administrator refused, the session ended and renewed
 // in a popup with an editor's input kept, and the microfrontend in a host on another origin.
 import { expect, test, type Page } from '@playwright/test'
 
@@ -80,6 +80,20 @@ test("a secret's life: create, show, replace keeping the secret value, grant, de
   const bodies = await Promise.all(answers)
   expect(bodies.length).toBeGreaterThan(5)
   expect(bodies.filter((b) => b.includes('e2e-hunter2'))).toEqual([])
+})
+
+test('use by type: a rule on every secret of a type, granted and taken back on the Access screen', async ({ page }) => {
+  await signIn(page, 'anna', env('E2E_ADMIN_PW'))
+  await expect(page.getByRole('heading', { name: 'Secrets' })).toBeVisible()
+  await page.goto('/ui/access')
+  await page.getByRole('textbox', { name: 'Find a role or group' }).fill('role:e2e_readers')
+  await page.getByRole('button', { name: 'Grant to role:e2e_readers' }).click()
+  await page.getByRole('combobox', { name: 'A secret, a variable or a type' }).fill('type:e2e_type')
+  await page.getByRole('button', { name: 'Grant use' }).click()
+  const row = page.getByRole('row').filter({ hasText: 'e2e_type' })
+  await expect(row).toContainText('every secret of the type')
+  await row.getByRole('button', { name: 'Revoke' }).click()
+  await expect(row).toHaveCount(0)
 })
 
 test('the references check runs', async ({ page }) => {

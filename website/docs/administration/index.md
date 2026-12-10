@@ -12,8 +12,8 @@ platform, how to check, and how to go back. The feature pages keep the reference
 | Who | Does | Through |
 | --- | --- | --- |
 | **The platform operator** | deploys, configures, rotates and moves the KEK, runs the commands, restores | the platform: Helm, Bicep, the cluster's or the cloud's rights |
-| **A secrets administrator** (`policy.admins`) | manages secrets, variables, references, grants | the API, the [console](../console.md) |
-| **A scoped administrator** (`policy.scoped_admins`) | manages the secrets its names match - plain material only - and grants their use to the principals it lists | the API (a duckdb-acl node, as itself) |
+| **A secrets administrator** (`policy.admins`) | manages secrets, variables, references, grants, the [use-by-type rules](../configuration.md#use-by-type) | the API, the [console](../console.md) |
+| **An administrator of some types** (`policy.admins` with `types`) | creates, replaces, annotates and drops the secrets of its types - plain material only, no grants | the API |
 | **A role** | uses what it is granted | DuckDB |
 
 - **Running a command is acting as the service**: its configuration, its store, its KEK rights, its cloud

@@ -67,6 +67,10 @@ secret.
 **Access** turns it around: pick a role or a group and see every secret and variable it may use, grant it another
 one, or revoke. The page's address (`?principal=role:analysts`) can be shared.
 
+`type:<name>` grants `use` on every secret of that type, existing and new: a [use-by-type
+rule](configuration.md#use-by-type). A secret's page shows its type's rule under **By its type**, beside its own
+grants.
+
 ## References check
 
 ![References check: every reference checked against the sources, and read; one finding](/img/console/07-references-check.png)

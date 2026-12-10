@@ -56,7 +56,7 @@ ATTACH 'tresor:tresor-app.<environment>.westeurope.azurecontainerapps.io' AS cor
 | `database` | `postgres` | `postgres` or `sqlserver` |
 | `issuers` | - | the identity providers (YAML) |
 | `admins` | - | who manages secrets (principals) |
-| `actors` | `[]` | the servers that act for users (duckdb-acl nodes) |
+| `actors` | `[]` | the servers that act for users (delegation grants) |
 | `materialAllow` | this vault, `duckdb-*` | where references may read |
 | `image` | `ghcr.io/hugr-lab/tresor-server:edge` | pin a release tag in production |
 | `minReplicas`, `maxReplicas` | 2, 3 | |

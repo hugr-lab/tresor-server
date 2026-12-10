@@ -130,18 +130,6 @@ func (s *Server) adminService(w http.ResponseWriter, r *http.Request) {
 		}
 		actors = append(actors, actor)
 	}
-	// spec 041: who administers which names, and whom they may grant to
-	scoped := []map[string]any{}
-	for _, a := range cfg.Policy.ScopedAdmins {
-		rule := map[string]any{"principal": a.Principal, "names": a.Names, "grants": a.Grants}
-		if a.Grants == nil {
-			rule["grants"] = []string{}
-		}
-		if a.Issuer != "" {
-			rule["issuer"] = a.Issuer
-		}
-		scoped = append(scoped, rule)
-	}
 	// what discovery says, and token_exchange only where an issuer has an exchange client
 	caps := []string{}
 	for name, on := range capabilities {
@@ -165,7 +153,7 @@ func (s *Server) adminService(w http.ResponseWriter, r *http.Request) {
 		"version":   s.console.Version, "protocol": Protocol, "environment": cfg.UI.Environment,
 		"capabilities": caps,
 		"state":        cfg.State.Kind, "kek": kek, "issuers": issuers, "sources": sources,
-		"policy": map[string]any{"admins": cfg.Policy.Admins, "actors": actors, "scoped_admins": scoped},
+		"policy": map[string]any{"admins": cfg.Policy.Admins, "actors": actors},
 		"audit":  auditLevel,
 		"ready":  map[string]any{"ready": ready, "checks": checks},
 	})
@@ -323,7 +311,7 @@ func (s *Server) adminShape(w http.ResponseWriter, r *http.Request) {
 	if kind == "secret" {
 		body["type"], body["provider"] = sec.Type, sec.Provider
 		// the descriptor too: a record never listed (a service login, a key record) is opened by its name
-		body["descriptor"] = descriptor(sec, s.policy.Verbs(callerOf(r), sec))
+		body["descriptor"] = descriptor(sec, s.verbs(r, callerOf(r), sec))
 	}
 	w.Header().Set("ETag", strconv.Quote(strconv.FormatInt(sec.Version, 10)))
 	writeJSON(w, http.StatusOK, body)
@@ -455,7 +443,7 @@ func (s *Server) adminParams(w http.ResponseWriter, r *http.Request) {
 	o := observed(r)
 	o.event.Version, o.event.Detail = saved.Version, "replaced"
 	w.Header().Set("ETag", strconv.Quote(strconv.FormatInt(saved.Version, 10)))
-	writeJSON(w, http.StatusOK, descriptor(saved, s.policy.Verbs(callerOf(r), saved)))
+	writeJSON(w, http.StatusOK, descriptor(saved, s.verbs(r, callerOf(r), saved)))
 }
 
 // merged is current with body applied: kept, set (new or replacing), removed; any current parameter the body
@@ -511,7 +499,7 @@ func (s *Server) adminGrants(w http.ResponseWriter, r *http.Request) {
 	for _, ns := range []struct {
 		kind  string
 		store state.Store
-	}{{"secret", s.store}, {"variable", s.store.Variables()}} {
+	}{{"secret", s.store}, {"variable", s.store.Variables()}, {"type", s.store.Types()}} { // a type: its rule (spec 042)
 		list, err := ns.store.List(r.Context()) // descriptors and grants: no material
 		if err != nil {
 			s.unavailable(w, "read", "", err)

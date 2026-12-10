@@ -44,7 +44,7 @@ issuers:
     audience: duckdb-secrets                      # the SVID's aud: the workload asks SPIRE for it
     service: {claim: sub, client_claim: sub}      # every SVID is a service's: client:spiffe://…
     role_rules:
-      - {subject: 'spiffe://corp.example/hugr/node/*', roles: [nodes]}
+      - {subject: 'spiffe://corp.example/query/node/*', roles: [nodes]}
       - {subject: 'spiffe://corp.example/platform/admin', roles: [secrets_admin]}
 policy:
   admins: [role:secrets_admin]
@@ -53,7 +53,7 @@ policy:
 - **Identity** is the SPIFFE ID: `subject:<issuer>|spiffe://…`; the client principal is `client:spiffe://…` (for
   [actors](configuration.md), `policy.actors`).
 - **Roles** come only from `role_rules` - the operator's, never the workload's. `*` stays within one path segment:
-  `…/hugr/node/*` matches `…/hugr/node/group-a`, not `…/hugr/node/a/b` nor another trust domain. A workload SPIRE
+  `…/query/node/*` matches `…/query/node/group-a`, not `…/query/node/a/b` nor another trust domain. A workload SPIRE
   attests but no rule names holds no role, and sees nothing.
 - **Grants** go to those roles, as for people ([Grants](https://hugr-lab.com/docs/tresor/protocol/)). A role is the
   same principal whichever issuer gave it: `role:nodes` from SPIRE is `role:nodes` from your people's IdP. Pick names

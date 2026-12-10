@@ -240,7 +240,7 @@ func (s *Server) mintSecret(w http.ResponseWriter, r *http.Request) {
 		problem(w, http.StatusNotFound, "not_found", fmt.Sprintf("no secret %q", sec.Name))
 		return
 	}
-	if !slices.Contains(s.policy.Verbs(c, full), "use") {
+	if !slices.Contains(s.verbs(r, c, full), "use") {
 		s.refuse(w, c, "use")
 		return
 	}

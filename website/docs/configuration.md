@@ -82,7 +82,7 @@ for users with the rule's verbs: one rule for every node group of a platform, no
 ```yaml
 policy:
   actors:
-    - {principal: role:hugr_node, issuer: https://idp.example/realms/lake, verbs: [use]}
+    - {principal: role:query_node, issuer: https://idp.example/realms/lake, verbs: [use]}
 ```
 
 Only a service's token counts (a person given the role is no actor), and a rule naming the client wins over a
@@ -93,43 +93,83 @@ rule: name the claim's value (`equals`) where people's tokens could carry the cl
 two rules gets the first rule's verbs, in the order listed. A grant stops working once its node's token no
 longer carries the role; revoking by actor is per client.
 
-A **scoped administrator** (`scoped_admins`, spec 041) administers some secrets only - a duckdb-acl node that
-writes its native users (`acl_user_<login>`) as itself and grants their use to the nodes:
+For Microsoft Entra ID, see tresor's [Entra guide](https://hugr-lab.github.io/tresor/entra/).
+
+### Administrators of some types
+
+An entry of `policy.admins` (spec 042) is a principal, or a mapping:
 
 ```yaml
 policy:
-  scoped_admins:
-    - principal: group:hugr-nodes
+  admins:
+    - role:secrets_admin                                         # every secret, from any issuer
+    - {principal: group:ops, issuer: https://idp.example/realms/lake}  # every secret, this issuer's group only
+    - principal: client:ingest                                   # the secrets of these types only
       issuer: https://idp.example/realms/lake
-      names: [acl_user_*]          # exact names, or a prefix ending in * (it matches a / too)
-      grants: [group:hugr-nodes]   # the role: and group: principals it may give use to
+      types: [user_hash, http]
 ```
 
-- It **creates, replaces, annotates and drops** the secrets its `names` match, and gives `use` on them - or
-  takes it back - to the principals `grants` lists, and to no one else.
-- **Plain material only.** It writes no reference (`ref+`), no `mint+` (an operation, a generated value, an
-  escaped literal - nested in a MAP, a STRUCT or a LIST too), nothing generated (`${…}`), no `token_exchange`
-  secret and none of the service's own types. Such a write is `403 no_verb`. A secret of its names that holds
-  one of these - an administrator wrote it - or whose material does not open is none of its business: no verb on
-  it. A list, which opens no material, cannot tell a reference: it may show the verbs on such a secret, and the
-  write is refused all the same.
-- It gives or takes back only its listed principals' grants: another's grant on the same secret, by its id too,
-  is not its to replace.
-- **Calling directly only**, with its own token: never through a delegation grant. `issuer` is required (a
-  `subject:` names its own); the principal must not be in `admins`.
-- **Nothing else of an administrator's**: no variables, no console, no central revocation of delegation grants.
-  `whoami` reports its `permissions.create` as the list of `names` - for secrets: a variable of those names is
-  refused.
-- Mind who can get the principal in the identity provider: whoever has it may write and read those secrets.
+**Entry forms:**
 
-For Microsoft Entra ID, see tresor's [Entra guide](https://hugr-lab.github.io/tresor/entra/).
+- A text is an administrator of every secret, from any issuer, as before.
+- A mapping names its `issuer`, one of `issuers`. A `subject:` names its own, so it needs none.
+- A mapping without `types` is an administrator of every secret, from that issuer only.
+- A principal is listed once per issuer.
+
+**Rights of an entry with `types`:**
+
+- **Its secrets.** On secrets of those types it creates, replaces, annotates and drops. Write types in lower
+  case, as clients send them; they are compared exactly. The service's own types (`tresor_service_login`,
+  `tresor_unwrap_key`) cannot be listed.
+- **Plain material only.** It cannot write a reference (`ref+`), a generated value or a computed one (`mint+`,
+  `${…}`), or `token_exchange`. Such a write is `403 no_verb` whatever its syntax. The service resolves and makes
+  those with its own identity, so writing them would reach past the entry's types. A secret of its type that an
+  administrator of every secret wrote with such material is not its to manage.
+- **Only secrets nobody granted.** A secret with a grant of its own is an administrator's of every secret, even
+  one this administrator wrote: it cannot replace, annotate or drop it.
+- **A replace stays within its types.**
+- **No grants.** It grants nothing and does not take `use` from being an administrator. Who reads what it writes
+  is set by a [use-by-type rule](#use-by-type) or by a grant.
+- **Nothing else.** It gets no variables, no console, no `/admin/v1`, no central revocation. Through a server
+  acting for a user, its verbs pass as the actor rule lists them, as for any administrator.
+- **`whoami`.** `permissions.create` is `{"types": [...]}`.
+
+From the environment, `TRESOR_POLICY__ADMINS` takes the same list as YAML.
+
+### Use by type
+
+A **use-by-type rule** gives `use` on every secret of a type, existing ones and new, to a role or a group.
+
+- **It is policy, not configuration.** It is kept in the state store as grants are, and every replica reads it
+  on every request.
+- **Who sets it.** Administrators of every secret, in the console (**Access**, `type:<name>`) or through the
+  API:
+
+  ```bash
+  curl -X PUT "$TRESOR/admin/v1/types/user_hash/grants/readers" -H "Authorization: Bearer $ADMIN_TOKEN" \
+    -d '{"principal": "group:readers", "verbs": ["use"]}'
+  curl "$TRESOR/admin/v1/types" -H "Authorization: Bearer $ADMIN_TOKEN"              # the rules
+  curl -X DELETE "$TRESOR/admin/v1/types/user_hash/grants/readers" -H "Authorization: Bearer $ADMIN_TOKEN"
+  ```
+
+- **Shape.** A rule names `role:` or `group:` principals and gives `use` only. Its type is in lower case and is
+  never one of the service's own.
+- **Where its `use` shows.** In a secret's descriptor (`permissions`), not among the secret's grants. The
+  console shows it on the secret's page as "By its type".
+- **Through a server.** A server acting for users reads with its own grants and with the rules that name it.
+- **Removal.** Taking a rule back ends that `use` at once.
+- **Who to give a type to.** With a rule on a type, everything that type's administrators write reaches the rule's
+  readers. DuckDB picks a secret by its scope, so such an administrator can steer what those readers' queries use.
+  Give a type, and a rule on it, for records that are that administrator's own business, such as a service's
+  users. Do not do it for credentials people's queries pick by scope.
+- **With the console off.** The rules' routes are served with the console or without it (`ui.enabled: false`).
 
 Four settings of an issuer are this service's own (specs 026, 030, 038):
 
 | Setting | |
 | --- | --- |
 | `ignore_roles` | Roles of the roles claim never taken as principals - glob patterns: an identity provider's own, Keycloak's `offline_access`, `uma_authorization`, `default-roles-*`. They grant nothing anyway unless a grant or `policy.admins` names them; this keeps them out of `whoami` and the console. |
-| `role_rules` | Roles by the token's subject, from this configuration: `[{subject: 'spiffe://corp/hugr/node/*', roles: [nodes]}]` - `subject` a glob (`path.Match`: `*` stops only at `/`), `roles` names as a roles claim has them. For an issuer whose tokens carry no roles - SPIRE's JWT-SVIDs ([SPIFFE](spiffe.md)). Match only subjects the issuer controls and keeps unique: outside `spiffe://` paths use exact subjects - on a Kubernetes issuer `system:serviceaccount:*:hugr` matches a `hugr` account in any namespace. |
+| `role_rules` | Roles by the token's subject, from this configuration: `[{subject: 'spiffe://corp/query/node/*', roles: [nodes]}]` - `subject` a glob (`path.Match`: `*` stops only at `/`), `roles` names as a roles claim has them. For an issuer whose tokens carry no roles - SPIRE's JWT-SVIDs ([SPIFFE](spiffe.md)). Match only subjects the issuer controls and keeps unique: outside `spiffe://` paths use exact subjects - on a Kubernetes issuer `system:serviceaccount:*:hugr` matches a `hugr` account in any namespace. |
 | `ca_file` | PEM certificates trusted for the issuer's discovery and keys, besides the system's - a cluster's own CA. |
 | `discovery_token_file` | A bearer token sent (to the issuer's host, and its keys' host) to read its discovery and keys, read at each request - a Kubernetes API server serves them to authenticated accounts only. https issuers only. |
 

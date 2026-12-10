@@ -11,7 +11,7 @@ import (
 
 // admins manage, roles use, a grant acts with the server's own rights (tresor specs/009)
 func TestVerbs(t *testing.T) {
-	p := New(config.Policy{Admins: []string{"role:secrets_admin"}, Actors: []config.ActorRule{
+	p := New(config.Policy{Admins: []config.Admin{{Principal: "role:secrets_admin"}}, Actors: []config.ActorRule{
 		{Principal: "client:node", Verbs: []string{"use", "update"}},
 		{Principal: "client:creator", Verbs: []string{"use", "create"}, Issuer: "https://idp.example/"},
 	}})
@@ -68,23 +68,23 @@ func TestVerbs(t *testing.T) {
 
 // spec 031: an actor by role, a service from the rule's issuer whose token carries the role
 func TestActorByRole(t *testing.T) {
-	p := New(config.Policy{Admins: []string{"role:secrets_admin"}, Actors: []config.ActorRule{
+	p := New(config.Policy{Admins: []config.Admin{{Principal: "role:secrets_admin"}}, Actors: []config.ActorRule{
 		{Principal: "client:special", Verbs: []string{"use", "create"}, Issuer: "https://idp.example"},
-		{Principal: "role:hugr_node", Verbs: []string{"use"}, Issuer: "https://idp.example/"},
+		{Principal: "role:query_node", Verbs: []string{"use"}, Issuer: "https://idp.example/"},
 	}})
-	node := []string{"role:hugr_node", "client:node-a"}
+	node := []string{"role:query_node", "client:node-a"}
 	for name, c := range map[string]struct {
 		client, issuer string
 		principals     []string
 		want           []string
 	}{
 		"a service with the role":                {"client:node-a", "https://idp.example", node, []string{"use"}},
-		"another service with the role":          {"client:node-b", "https://idp.example/", []string{"role:hugr_node", "client:node-b"}, []string{"use"}},
+		"another service with the role":          {"client:node-b", "https://idp.example/", []string{"role:query_node", "client:node-b"}, []string{"use"}},
 		"the role from another issuer":           {"client:node-a", "https://elsewhere.example", node, nil},
 		"a service without the role":             {"client:node-c", "https://idp.example", []string{"client:node-c"}, nil},
-		"the role, but not a service":            {"", "https://idp.example", []string{"role:hugr_node"}, nil},
-		"a client rule wins over the role":       {"client:special", "https://idp.example", []string{"role:hugr_node", "client:special"}, []string{"use", "create"}},
-		"a group of the same name is not a role": {"client:node-d", "https://idp.example", []string{"group:hugr_node"}, nil},
+		"the role, but not a service":            {"", "https://idp.example", []string{"role:query_node"}, nil},
+		"a client rule wins over the role":       {"client:special", "https://idp.example", []string{"role:query_node", "client:special"}, []string{"use", "create"}},
+		"a group of the same name is not a role": {"client:node-d", "https://idp.example", []string{"group:query_node"}, nil},
 	} {
 		if got := p.ActorVerbs(c.client, c.issuer, c.principals); !slices.Equal(got, c.want) {
 			t.Errorf("%s: %v, want %v", name, got, c.want)
@@ -93,49 +93,12 @@ func TestActorByRole(t *testing.T) {
 	// under a grant: the role actor's use, a user's admin role gives no create through it
 	user := &auth.Caller{Principals: []string{"role:analysts"}, Actor: "client:node-a", ActorIssuer: "https://idp.example",
 		ActorPrincipals: node}
-	sec := &state.Secret{Grants: []state.Grant{{Principal: "role:hugr_node", Verbs: []string{"use"}}}}
+	sec := &state.Secret{Grants: []state.Grant{{Principal: "role:query_node", Verbs: []string{"use"}}}}
 	if got := p.Verbs(user, sec); !slices.Equal(got, []string{"use"}) {
 		t.Errorf("through a node by role: %v", got)
 	}
 	if p.MayCreate(&auth.Caller{Principals: []string{"role:secrets_admin"}, Actor: "client:node-a", ActorIssuer: "https://idp.example", ActorPrincipals: node}) {
 		t.Error("the role rule has no create")
-	}
-}
-
-// spec 041: a scoped administrator's rule - its principal from its issuer, calling directly, the names it matches,
-// the principals it may grant to
-func TestScopedAdmin(t *testing.T) {
-	p := New(config.Policy{Admins: []string{"role:secrets_admin"}, ScopedAdmins: []config.ScopedAdmin{
-		{Principal: "group:acl-nodes", Issuer: "https://idp.example/", Names: []string{"acl_user_*", "acl_exact"}, Grants: []string{"group:acl-nodes"}},
-		{Principal: "group:acl-nodes", Issuer: "https://idp.example", Names: []string{"acl_user_*", "acl_more_*"}},
-	}})
-	node := &auth.Caller{Issuer: "https://idp.example", Principals: []string{"group:acl-nodes", "client:node"}, Service: true}
-	for name, want := range map[string]bool{"acl_user_ann": true, "acl_user_": true, "acl_user_a/b": true, "acl_exact": true,
-		"acl_more_x": true, "acl_exactly": false, "acl_use": false, "ACL_USER_ann": false, "lake": false} {
-		if p.ScopedAdmin(node, name) != want {
-			t.Errorf("%s: want %v", name, want)
-		}
-	}
-	if !p.ScopedGrant(node, "acl_user_ann", "group:acl-nodes") || p.ScopedGrant(node, "acl_user_ann", "role:analysts") ||
-		p.ScopedGrant(node, "acl_more_x", "group:acl-nodes") || p.ScopedGrant(node, "lake", "group:acl-nodes") {
-		t.Error("grants: the principals of a rule that matches the name")
-	}
-	if got := p.CreatePatterns(node); !slices.Equal(got, []string{"acl_user_*", "acl_exact", "acl_more_*"}) {
-		t.Errorf("the create patterns: %v", got)
-	}
-	elsewhere := &auth.Caller{Issuer: "https://elsewhere.example", Principals: []string{"group:acl-nodes"}}
-	if p.ScopedAdmin(elsewhere, "acl_user_ann") || len(p.CreatePatterns(elsewhere)) != 0 {
-		t.Error("the group from another issuer")
-	}
-	// under a delegation grant: never - neither the user's principals nor the server's
-	acting := &auth.Caller{Issuer: "https://idp.example", Principals: []string{"group:acl-nodes"}, Actor: "client:node",
-		ActorIssuer: "https://idp.example", ActorPrincipals: []string{"group:acl-nodes", "client:node"}}
-	if p.ScopedAdmin(acting, "acl_user_ann") || p.ScopedGrant(acting, "acl_user_ann", "group:acl-nodes") || len(p.CreatePatterns(acting)) != 0 {
-		t.Error("a scoped administrator through a server")
-	}
-	// no administrator: no management verb from the policy itself, no create, no admin
-	if p.IsAdmin(node) || p.MayCreate(node) || len(p.Verbs(node, &state.Secret{Name: "acl_user_ann"})) != 0 {
-		t.Error("a scoped administrator is no administrator")
 	}
 }
 
@@ -147,5 +110,92 @@ func TestPrincipals(t *testing.T) {
 		if RoleOrGroup(p) != want[0] {
 			t.Errorf("%q: role or group %v", p, RoleOrGroup(p))
 		}
+	}
+}
+
+// spec 042: an administrator of some types, pinned to its issuer, and the use-by-type rules
+func TestTypeScoped(t *testing.T) {
+	const issuer = "https://idp.example"
+	p := New(config.Policy{Admins: []config.Admin{
+		{Principal: "role:secrets_admin"},
+		{Principal: "group:ops", Issuer: issuer + "/"},
+		{Principal: "client:writer", Issuer: issuer, Types: []string{"user_hash", "http"}},
+		{Principal: "role:hashes", Issuer: issuer, Types: []string{"user_hash"}},
+	}, Actors: []config.ActorRule{
+		{Principal: "client:admin-node", Verbs: []string{"use", "create", "update", "delete", "annotate", "grant"}},
+		{Principal: "client:node", Verbs: []string{"use", "delete"}},
+	}})
+	writer := &auth.Caller{Issuer: issuer, Principals: []string{"client:writer"}}
+	elsewhere := &auth.Caller{Issuer: "https://elsewhere.example", Principals: []string{"client:writer", "group:ops"}}
+	ops := &auth.Caller{Issuer: issuer, Principals: []string{"group:ops"}}
+	hash, s3 := &state.Secret{Type: "user_hash"}, &state.Secret{Type: "s3"}
+
+	if p.IsAdmin(writer) || !p.IsAdmin(ops) || p.IsAdmin(elsewhere) {
+		t.Error("an administrator of every secret: no types, from its issuer when one is named")
+	}
+	if got := p.SecretVerbs(writer, hash, nil); !slices.Equal(got, ScopedVerbs) {
+		t.Errorf("its type: %v", got)
+	}
+	if got := p.SecretVerbs(writer, s3, nil); len(got) != 0 {
+		t.Errorf("another type: %v", got)
+	}
+	if got := p.SecretVerbs(elsewhere, hash, nil); len(got) != 0 {
+		t.Errorf("the same client from another issuer: %v", got)
+	}
+	if got := p.Verbs(writer, &state.Secret{Type: "user_hash"}); len(got) != 0 {
+		t.Errorf("a variable, whatever its type: %v", got)
+	}
+	if !p.Scoped(writer, "http") || p.Scoped(writer, "s3") || p.Scoped(ops, "http") {
+		t.Error("scoped: no administrator of every secret, one of its types")
+	}
+	if types := p.CreateTypes(writer); !slices.Equal(types, []string{"user_hash", "http"}) || p.MayCreate(writer) ||
+		!p.MayCreateType(writer, "http") || p.MayCreateType(writer, "s3") {
+		t.Errorf("create: %v", types)
+	}
+	if p.CreateTypes(ops) != nil || !p.MayCreateType(ops, "s3") {
+		t.Error("an administrator of every secret creates every type")
+	}
+
+	// through a server: the user's types, the verbs it passes on
+	user := func(actor string) *auth.Caller {
+		return &auth.Caller{Issuer: issuer, Principals: []string{"role:hashes"}, Actor: actor, ActorIssuer: issuer,
+			ActorPrincipals: []string{actor}}
+	}
+	if got := p.SecretVerbs(user("client:admin-node"), hash, nil); !slices.Equal(got, ScopedVerbs) {
+		t.Errorf("through a server that passes them on: %v", got)
+	}
+	if got := p.SecretVerbs(user("client:node"), hash, nil); !slices.Equal(got, []string{"delete"}) {
+		t.Errorf("through a server that passes delete on: %v", got)
+	}
+	if !slices.Equal(p.CreateTypes(user("client:admin-node")), []string{"user_hash"}) || p.CreateTypes(user("client:node")) != nil {
+		t.Error("create through a server: when it passes create on")
+	}
+
+	// the rule of a secret's type gives use, as a grant does; the actor's own under a grant
+	rule := []state.Grant{{ID: "n", Principal: "role:nodes", Verbs: []string{"use"}}}
+	node := &auth.Caller{Issuer: issuer, Principals: []string{"client:node", "role:nodes"}}
+	if got := p.SecretVerbs(node, hash, rule); !slices.Equal(got, []string{"use"}) {
+		t.Errorf("by the rule: %v", got)
+	}
+	if got := p.Verbs(node, hash); len(got) != 0 {
+		t.Errorf("no rule, no use: %v", got)
+	}
+	for _, bad := range [][]state.Grant{
+		{{Principal: "client:node", Verbs: []string{"use"}}}, // a rule names roles and groups only
+		{{Principal: "role:nodes", Verbs: []string{"read"}}},
+		{{Principal: "role:other", Verbs: []string{"use"}}},
+	} {
+		if got := p.SecretVerbs(node, hash, bad); len(got) != 0 {
+			t.Errorf("%v: %v", bad, got)
+		}
+	}
+	alice := &auth.Caller{Issuer: issuer, Principals: []string{"role:analysts"}, Actor: "client:node", ActorIssuer: issuer,
+		ActorPrincipals: []string{"client:node", "role:nodes"}}
+	if got := p.SecretVerbs(alice, hash, rule); !slices.Equal(got, []string{"use"}) {
+		t.Errorf("the actor's rule under a grant: %v", got)
+	}
+	if got := p.SecretVerbs(&auth.Caller{Issuer: issuer, Principals: []string{"role:nodes"}, Actor: "client:nobody",
+		ActorPrincipals: []string{"role:other"}}, hash, rule); len(got) != 0 {
+		t.Errorf("the user's own rule under a grant: %v", got)
 	}
 }

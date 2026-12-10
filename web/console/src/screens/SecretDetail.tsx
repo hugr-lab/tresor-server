@@ -185,7 +185,7 @@ function Detail({ name }: { name: string }) {
           {minted && <MintedServing issuers={service.issuers} checks={service.ready.checks} />}
         </div>
         <aside className="flex flex-[1_1_320px] flex-col gap-5">
-          <Grants kind="secrets" name={name} onChange={secrets.reload} />
+          <Grants kind="secrets" name={name} type={d.type} onChange={secrets.reload} />
         </aside>
       </div>
       <ConfirmDelete kind="secret" name={deleting} consequence="DuckDB clients that use it fail their next query."

@@ -185,7 +185,7 @@ func (s *Store) FillMACs(ctx context.Context) (filled, skipped int, err error) {
 		skipped++
 		s.log.Warn("tresor-server mac: a row left as it is", "row", what, "error", err.Error())
 	}
-	for _, st := range []*Store{s, s.vars} {
+	for _, st := range s.namespaces() {
 		rows, err := st.query(ctx, "")
 		if err != nil {
 			return filled, skipped, err
@@ -289,6 +289,7 @@ func (s *Store) macsComplete(ctx context.Context) error {
 	var n int
 	err := s.db.QueryRowContext(ctx, s.q(`SELECT
 		(SELECT COUNT(*) FROM secrets WHERE mac IS NULL) + (SELECT COUNT(*) FROM variables WHERE mac IS NULL) +
+		(SELECT COUNT(*) FROM secret_types WHERE mac IS NULL) +
 		(SELECT COUNT(*) FROM delegations WHERE mac IS NULL) + (SELECT COUNT(*) FROM delegation_tokens WHERE mac IS NULL)`)).Scan(&n)
 	if err != nil {
 		return err

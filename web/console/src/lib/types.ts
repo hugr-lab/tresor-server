@@ -60,6 +60,18 @@ export interface Source {
   cache_ttl: string
 }
 
+/** one of policy.admins: a principal (an administrator of every secret, from any issuer), or a mapping - pinned to
+ * its issuer, and with types (spec 042) an administrator of the secrets of those types only */
+export type AdminEntry = string | { principal: string; issuer?: string; types?: string[] }
+
+/** a use-by-type rule (spec 042): its grants give use on every secret of the type */
+export interface TypeRule {
+  type: string
+  grants: Grant[]
+  version: number
+  updated_at: string
+}
+
 export interface ServiceInfo {
   version: string
   protocol: string
@@ -69,12 +81,7 @@ export interface ServiceInfo {
   kek: { kind: string; current?: string; error?: string; previous?: { kind: string; key: string }[] } // previous: spec 011
   issuers: { issuer: string; audience: string; client_id?: string; exchange?: { client_id: string; client_auth: string } }[]
   sources: Source[]
-  policy: {
-    admins: string[]
-    actors: { principal: string; verbs: string[]; issuer?: string }[]
-    // spec 041; absent from a service before it
-    scoped_admins?: { principal: string; issuer?: string; names: string[]; grants: string[] }[]
-  }
+  policy: { admins: AdminEntry[]; actors: { principal: string; verbs: string[]; issuer?: string }[] }
   audit: string
   ready: { ready: boolean; checks: Record<string, string> }
   data_keys?: boolean // spec 019: the store keeps data keys - their state at /admin/v1/data-keys
@@ -96,7 +103,7 @@ export interface Whoami {
   roles: string[]
   actor: string | null
   expires_at: string
-  permissions: { create: boolean | string[] }
+  permissions: { create: boolean | string[] | { types: string[] } } // types: an administrator of some (spec 042)
 }
 
 export interface Finding {

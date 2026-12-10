@@ -251,9 +251,10 @@ is one of DuckDB's) - and stays fresh only as long as the extension reads it aga
   replace a per-user token with its own). Its `expires_in` is read only as an INTEGER: a generated value is not
   one.
 - **Whose a database's secret is**: whoever attaches it. On a user's own DuckDB, the user's - a token made for them
-  and renewed for them (bigquery, postgres, mssql alike). On a duckdb-acl node, the node's: its users attach
-  nothing there, so a delegation never reaches a catalog; the node's tokens are the same for every user. Per-user
-  values under acl are for what each request carries: http, quack, object storage.
+  and renewed for them (bigquery, postgres, mssql alike). On a server that runs statements for its users (a
+  delegation grant), the server's: its users attach nothing there, so a delegation never reaches a catalog; the
+  server's tokens are the same for every user. Per-user values through such a server are for what each request
+  carries: http, quack, object storage.
 
 **ZITADEL**: a machine user logs in with the JWT profile - its key signs, ZITADEL's issuer is the `aud`, the
 assertion is the grant:
@@ -342,7 +343,7 @@ SELECT * FROM lake.SALES.ORDERS;
 `subject` binds a login to one user (their `subject:<issuer>|<sub>`, as the console shows it). A secret's
 `mint+login:scope#<field>` names no login: at each read the service takes the one bound to the **effective
 user** - the caller, or under a delegation grant the grant's user - that the caller may use and whose scope
-covers the secret's. User A through acl to service B: B sees A's login, never the node's. No login for the user,
+covers the secret's. User A through a server acting for them to service B: B sees A's login, never the server's. No login for the user,
 or more than one: `403 mint_refused`; never another's, never one without `subject`.
 
 ## In variables

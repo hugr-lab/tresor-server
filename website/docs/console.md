@@ -29,8 +29,9 @@ A walk through it with screenshots: [Using the console](console-guide.md).
   "secret" switch does too) is **never shown**: it is kept or set anew.
 - A parameter not marked is shown on request (**Show values**), and each such request is audited as `reveal`.
 - A reference is shown as written, never what it resolves to.
-- Views through the console's own API (`/admin/v1`) - the service, an entry's shape, the grants, a references
-  check - are audited as `inspect`, and Show values as `reveal`, subject to `audit.level` (see
+- Views through the console's own API (`/admin/v1`) - the service, an entry's shape, the grants, the use-by-type
+  rules, a references check - are audited as `inspect`, a rule's grant and revoke as `grant` and `revoke` (`entry:
+  type`), and Show values as `reveal`, subject to `audit.level` (see
   [Observability](observability.md)); the data keys (`/admin/v1/data-keys`) and the logins (`/admin/v1/logins`)
   are not audited. The lists come from the protocol's routes, not audited either; a grant or a revoke is audited
   as the protocol's. Using a secret still needs a grant: an administrator holds no `use` by being one.
@@ -144,4 +145,5 @@ ui:
 
 ## Turning it off
 
-`ui.enabled: false` removes `/ui/` and `/admin/v1`; the protocol is unchanged.
+`ui.enabled: false` removes `/ui/` and `/admin/v1`, but for the use-by-type rules (`/admin/v1/types`, spec 042):
+administrators set those with the console or without it. The protocol is unchanged.

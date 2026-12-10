@@ -55,7 +55,7 @@ Parameters:
 | `database` | `postgres` | `postgres` or `sqlserver` |
 | `issuers` | - | `TRESOR_ISSUERS`: the identity providers (YAML) |
 | `admins` | - | `TRESOR_POLICY__ADMINS`: who manages secrets (YAML list of principals) |
-| `actors` | `[]` | `TRESOR_POLICY__ACTORS`: the servers that act for users (duckdb-acl nodes) |
+| `actors` | `[]` | `TRESOR_POLICY__ACTORS`: the servers that act for users (delegation grants) |
 | `materialAllow` | this vault, names `duckdb-*` | `TRESOR_MATERIAL__AZKV__ALLOW`: where references may read |
 | `image` | `ghcr.io/hugr-lab/tresor-server:edge` | pin a release tag in production |
 | `minReplicas`, `maxReplicas` | 2, 3 | |

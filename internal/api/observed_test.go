@@ -203,9 +203,8 @@ func TestSpansContinueTheCallersTrace(t *testing.T) {
 	}
 }
 
-// a service writing and granting as itself (no delegation, no actor) under an unsampled traceparent - a duckdb-acl
-// node's CREATE USER (duckdb-acl spec 204): no span is recorded, and the audit and the request log keep the caller's
-// trace all the same
+// a service writing and granting as itself (no delegation, no actor) under an unsampled traceparent: no span is
+// recorded, and the audit and the request log keep the caller's trace all the same
 func TestAuditKeepsAnUnsampledTraceOfAService(t *testing.T) {
 	exp := tracetest.NewInMemoryExporter()
 	tp := sdktrace.NewTracerProvider(sdktrace.WithSyncer(exp), sdktrace.WithSampler(sdktrace.ParentBased(sdktrace.NeverSample())))
@@ -216,10 +215,10 @@ func TestAuditKeepsAnUnsampledTraceOfAService(t *testing.T) {
 	buf := audited(f, audit.All)
 	const traceID, parent = "0af7651916cd43dd8448eb211c80319c", "b7ad6b7169203331"
 	traceparent := "00-" + traceID + "-" + parent + "-00"
-	if r := f.do("PUT", "/v1/secrets/acl_user_ann", f.etl, s3Secret, "traceparent", traceparent); r.status != 201 {
+	if r := f.do("PUT", "/v1/secrets/user_ann", f.etl, s3Secret, "traceparent", traceparent); r.status != 201 {
 		t.Fatalf("the service's write: %s", r.brief())
 	}
-	if r := f.do("PUT", "/v1/secrets/acl_user_ann/grants/nodes", f.etl, `{"principal":"group:nodes","verbs":["use"]}`,
+	if r := f.do("PUT", "/v1/secrets/user_ann/grants/nodes", f.etl, `{"principal":"group:nodes","verbs":["use"]}`,
 		"traceparent", traceparent); r.status >= 300 {
 		t.Fatalf("the service's grant: %s", r.brief())
 	}
@@ -227,7 +226,7 @@ func TestAuditKeepsAnUnsampledTraceOfAService(t *testing.T) {
 		t.Fatalf("%d spans under an unsampled traceparent", n)
 	}
 	es := events(t, buf)
-	for _, e := range []*audit.Event{find(es, audit.KindWrite, "ok", "acl_user_ann"), find(es, audit.KindGrant, "ok", "acl_user_ann")} {
+	for _, e := range []*audit.Event{find(es, audit.KindWrite, "ok", "user_ann"), find(es, audit.KindGrant, "ok", "user_ann")} {
 		if e == nil || !strings.HasPrefix(e.Principal, "subject:") || len(e.Roles) != 1 || e.Roles[0] != "client:etl" ||
 			e.Actor != "" || e.TraceID != traceID || e.SpanID != parent {
 			t.Fatalf("an event of the service's, with the caller's trace: %+v", es)
@@ -243,7 +242,7 @@ func TestAuditKeepsAnUnsampledTraceOfAService(t *testing.T) {
 func TestCorrelationID(t *testing.T) {
 	f := newFixture(t, "")
 	buf := audited(f, audit.All)
-	const id = "stmt-42:acl.create_user_1"
+	const id = "stmt-42:create_user_1"
 	if r := f.do("PUT", "/v1/secrets/lake", f.admin, s3Secret, "X-Correlation-Id", id,
 		"traceparent", "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-00"); r.status != 201 {
 		t.Fatalf("a write with a correlation id: %s", r.brief())
