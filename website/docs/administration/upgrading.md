@@ -273,6 +273,25 @@ Nothing else: no migration of the Kubernetes store, no CRD changed, no setting r
   now runs at tresor `0c8fe89` (its main after specs/057), with `scoped_admin.test` and `scoped_admin_limits.test`
   on every store. The recipes' defaults are v0.10.0.
 
+### Upgrading to 0.10.1 (spec 043)
+
+- **A fix: under a delegation grant, `use` is the user's own** (tresor specs/059,
+  [Configuration](../configuration.md#issuers-policy)). Up to 0.10.0 a server reading for a user also passed on
+  what was granted to the server itself. Now a user gets through a server only what they could use with their own
+  login: their grants, and the use-by-type rules that name their principals. The server's actor rule must still
+  list `use`.
+- **Check before the upgrade: who is granted what.** A secret granted only to a server (a node, `role:query_node`)
+  and read under a grant now answers `404` there. Grant the users or their roles instead, or name their roles in a
+  use-by-type rule. The same holds for variables, `/mint` and per-user logins. Outside a grant, a server reads as
+  itself, as before.
+- **The exchanged token must carry the user's roles and groups.** They are taken at the exchange and kept for the
+  grant (1 hour by default, 8 at most). A token exchange that drops them leaves the user `subject:` alone, which no
+  grant names. To cut a user off at once, revoke their grants (`DELETE /v1/delegations?subject=subject:…`).
+- **Refusals under a grant.** A verb the actor rule does not list is `403 actor_not_allowed`. A verb it lists that
+  the user lacks is `403 no_verb`.
+- **Nothing to migrate**; no setting changes. tresor's conformance suite runs at tresor `4175293` (its main after
+  specs/059). The recipes' defaults are v0.10.1.
+
 ## Check
 
 - Every replica ready, on the new version: the console's Service screen names it.
