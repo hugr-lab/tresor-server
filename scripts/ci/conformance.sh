@@ -52,6 +52,11 @@ export TRESOR_SERVER_WAIT="${TRESOR_SERVER_WAIT:-30}"
 export TRESOR_CONFORMANCE_VARIABLES=1
 # and generated parameters in the shared mint+ syntax (spec 023, tresor spec 029): tresor's generators.test too
 export TRESOR_CONFORMANCE_GENERATORS=1
+# an administrator of some types (spec 042, tresor specs/057): server.yaml makes the realm's scoped-admin client one
+# of http; and this service keeps references and mint+ from it (scoped_admin_limits.test). Test credentials of
+# tresor's test realm, as etl's
+export TRESOR_SCOPED_ADMIN_CLIENT_ID=scoped-admin TRESOR_SCOPED_ADMIN_CLIENT_SECRET=scoped-admin-secret
+export TRESOR_SCOPED_ADMIN_LIMITS=1
 case "$kind" in
 memory) ;;
 postgres | sqlserver)
