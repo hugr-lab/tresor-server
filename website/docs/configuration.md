@@ -93,6 +93,12 @@ rule: name the claim's value (`equals`) where people's tokens could carry the cl
 two rules gets the first rule's verbs, in the order listed. A grant stops working once its node's token no
 longer carries the role; revoking by actor is per client.
 
+**What `use` passes on** (spec 043, tresor specs/059). Under a delegation grant `use` is the user's own: their
+grants and the use-by-type rules that name them, as with their own login. Nothing granted to the server passes to
+its users. An actor rule's `use` lets the server pass that on, and without it nothing is used through the server. A grant
+lets its server use, until it ends, what its user may use. Name only servers you trust with that. A grant lives
+8 hours at most (1 by default), and a node revokes it when the session ends.
+
 For Microsoft Entra ID, see tresor's [Entra guide](https://hugr-lab.github.io/tresor/entra/).
 
 ### Administrators of some types
@@ -154,7 +160,8 @@ A **use-by-type rule** gives `use` on every secret of a type, existing ones and 
   never one of the service's own.
 - **Where its `use` shows.** In a secret's descriptor (`permissions`), not among the secret's grants. The
   console shows it on the secret's page as "By its type".
-- **Through a server.** A server acting for users reads with its own grants and with the rules that name it.
+- **Through a server.** Under a delegation grant the rules that name the user count, never those that name the
+  server (spec 043).
 - **Removal.** Taking a rule back ends that `use` at once.
 - **A type is given whole.** An administrator of a type manages every plain secret of it, including those an
   administrator of every secret wrote and granted. It decides their material and scope, and so what their readers'

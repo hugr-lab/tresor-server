@@ -1,6 +1,7 @@
 // Package api is the duckdb-secrets/1 HTTP surface (tresor specs/003,
 // website/docs/protocol.md). Every decision uses the caller's own principals - under a delegation grant, the
-// actor's for `use` (specs/009); nothing here logs a token or a secret's material.
+// user's own (tresor specs/059, spec 043), passed on as the actor rule lets the server; nothing here logs a
+// token or a secret's material.
 //
 // Taken over from tresor's reference server at 6133d0d (MIT, the same owner; see NOTICE). specs/NNN here are
 // tresor's specs; spec NNN (with a space) are this repository's.
@@ -352,7 +353,7 @@ func readJSON(r *http.Request, into any) error {
 
 // --- permissions ------------------------------------------------------------------------------------
 
-// visible fetches a secret the caller holds any verb on (under a grant: the actor's use, an admin's management
+// visible fetches a secret the caller holds any verb on (under a grant: the user's use, an admin's management
 // through it); an invisible one is the same 404 as a missing one, so a name's existence does not leak. A secret
 // that does not verify (the Kubernetes store) is 500 to an administrator only: no one else can be shown to hold
 // a verb on it.

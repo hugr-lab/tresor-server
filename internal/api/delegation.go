@@ -2,9 +2,10 @@ package api
 
 // Delegation (specs/007, specs/009, protocol *Delegation*): a server allowed to act for users (the actor
 // policy) exchanges a user's token for a grant and then calls with its own token plus the grant. A grant
-// proves "this request is for user X's session". `use` is the ACTOR's own - the user gets nothing beyond what
-// an admin granted the server; management passes through only for a user who is an admin, and only the
-// verbs the actor policy lists (administration through a server acting for users).
+// proves "this request is for user X's session". `use` is the USER's own (tresor specs/059, spec 043) - what an
+// admin granted them, as with their own login, never what was granted to the server - passed on only by a server
+// whose actor rule lists `use`; management passes through only for a user who is an admin, and only the verbs the
+// actor policy lists (administration through a server acting for users).
 
 // Grants are kept in the state store (spec 002), for every replica to honour: keyed by the SHA-256 of their
 // id - a bearer credential, never stored - with the user's subject token and minted tokens sealed.
@@ -96,7 +97,7 @@ func (s *Server) loadGrant(ctx context.Context, id string) (*grant, error) {
 }
 
 // delegated resolves the Delegation header: the effective caller - the user's identity, with Actor set and
-// the actor's own principals for every permission check - or an error that is always unauthenticated to the
+// the actor's own principals for its actor rule - or an error that is always unauthenticated to the
 // client: a grant presented by anyone but its actor is no grant.
 func (s *Server) delegated(r *http.Request, actor *auth.Caller) (*auth.Caller, *grant, error) {
 	id := strings.TrimSpace(r.Header.Get("Delegation"))
@@ -176,10 +177,10 @@ func (s *Server) exchange(w http.ResponseWriter, r *http.Request) {
 	var minted map[string]mintResult
 	var gens []*generator
 	if mayMint {
-		gens = s.grantGenerators(r.Context(), actor)
+		gens = s.grantGenerators(r.Context(), user)
 		minted = s.mintAtGrant(r.Context(), user, body.SubjectToken, actor, gens)
 	}
-	// the claims the grant keeps (spec 023): only those a secret the actor may use names - stored with the
+	// the claims the grant keeps (spec 023): only those a secret the user may use names - stored with the
 	// grant, so no more of the user's token than is served
 	kept := map[string]string{}
 	for _, gen := range gens {

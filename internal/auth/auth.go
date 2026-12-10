@@ -44,8 +44,8 @@ type Caller struct {
 	// principal. The rest of the Caller is the user's, as taken at the grant's exchange.
 	Actor       string
 	ActorIssuer string // the issuer of the actor's token
-	// ActorPrincipals are the actor's own (specs/009): under a grant the service applies the actor's
-	// permissions, never the user's - the user gets nothing beyond what the server was granted.
+	// ActorPrincipals are the actor's own: they decide only what the actor policy lets the server pass on
+	// (spec 031, an actor by role). Under a grant `use` is the user's own (tresor specs/059, spec 043).
 	ActorPrincipals []string
 	// Claims are the token's top-level text claims (a string, a number or a boolean as its JSON text) that a
 	// generated parameter may serve (spec 023, mint+claim://) - never the session's or a token's binding

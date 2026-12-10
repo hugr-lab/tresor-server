@@ -107,7 +107,8 @@ What such an administrator may do:
   and `/admin/v1/secrets…`. Every replica therefore honours a change at once. A store that fails here fails the
   request (`503`): no decision is made without the rules.
 - **Through a server.** Under a delegation grant the actor's `use` comes from its grants and from the rules that
-  name its principals (tresor specs/057). This holds at the grant's exchange too: there the service mints, and
+  name its principals (tresor specs/057). *Amended by spec 043 (tresor specs/059): the user's grants and the rules
+  that name the user, never the server's.* This holds at the grant's exchange too: there the service mints, and
   keeps the claims for, the generated values of every secret the actor may use (found in review).
 - **Who sets rules.** Administrators of every secret, calling directly:
   - `GET /admin/v1/types` lists the rules;

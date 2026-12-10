@@ -56,3 +56,4 @@ Research lives in the local, gitignored `design/` folder.
 | [040](040-correlation-id/spec.md) | a statement's correlation id (`X-Correlation-Id`, tresor specs/055) in the audit and the request log | implemented |
 | [041](041-scoped-admins/spec.md) | scoped administrators in the configuration: some secrets by name, plain material, `use` to listed principals | withdrawn (superseded by 042) |
 | [042](042-type-scoped-admins/spec.md) | administrators of some secret types (plain material, no grant), and use-by-type rules in the state | implemented |
+| [043](043-delegated-use-user/spec.md) | under a delegation grant, `use` is the user's own - never the server's (tresor specs/059) | draft |

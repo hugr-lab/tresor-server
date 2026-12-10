@@ -26,6 +26,7 @@ import (
 	"github.com/hugr-lab/tresor-server/internal/material"
 	"github.com/hugr-lab/tresor-server/internal/policy"
 	"github.com/hugr-lab/tresor-server/internal/state"
+	"github.com/hugr-lab/tresor-server/internal/testidp"
 	"github.com/hugr-lab/tresor-server/internal/unwrap"
 )
 
@@ -703,11 +704,13 @@ func TestMintRateLimit(t *testing.T) {
 	}
 	f.srv.mintLimit = mintLimiter{}
 	f.srv.cfg.Mint.Burst = 3
-	// a server for several users: one bucket, the server's - K users are not K bursts
+	// a server for several users, each using the key by their own grant (spec 043): one bucket, the server's -
+	// K users are not K bursts
 	node := f.idp.Service(t, "duckdb-secrets", "node", "nodes")
-	f.do("PUT", "/v1/secrets/restore/grants/n", f.admin, `{"principal":"role:nodes","verbs":["use"]}`)
+	dave := f.idp.Token(t, testidp.Claims{"sub": "dave-id", "aud": "duckdb-secrets",
+		"realm_access": map[string]any{"roles": []any{"analysts"}}})
 	g, _ := f.grantFor(node, f.alice)
-	g2, _ := f.grantFor(node, f.carol)
+	g2, _ := f.grantFor(node, dave)
 	for i, grant := range []string{g, g2} {
 		if r := f.do("POST", "/v1/secrets/restore/mint", node, mintBodyOf("unwrap", v.input(t), ""), "Delegation", grant); r.status != 200 {
 			t.Fatalf("under grant %d: %d %s", i, r.status, r.brief())
@@ -731,8 +734,8 @@ func TestMintRateLimit(t *testing.T) {
 	if e == nil || e.Actor != "client:node" || e.Principal != "subject:"+f.idp.URL+"|alice-id" {
 		t.Fatalf("the grant's mint event: %+v", e)
 	}
-	// revoked: the node's use gone, its next mint refused
-	f.do("DELETE", "/v1/secrets/restore/grants/n", f.admin, "")
+	// revoked: the user's use gone, the next mint through the node refused
+	f.do("DELETE", "/v1/secrets/restore/grants/a", f.admin, "")
 	if r := f.do("POST", "/v1/secrets/restore/mint", node, mintBodyOf("unwrap", v.input(t), ""), "Delegation", g); r.status != 404 && r.status != 403 {
 		t.Fatalf("revoked: %d %s", r.status, r.brief())
 	}

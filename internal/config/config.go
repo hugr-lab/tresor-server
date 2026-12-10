@@ -864,9 +864,10 @@ type ServiceRule struct {
 type Policy struct {
 	// Admins manage secrets: every secret, or (spec 042) the secrets of some types only
 	Admins []Admin `yaml:"admins"`
-	// Actors are the servers allowed to act for users (delegation grants). Under a grant `use` is the actor's
-	// own (what an admin granted the server); a management verb listed here passes through the server only for
-	// a user who is an admin themselves - administration through a server acting for users (specs/009).
+	// Actors are the servers allowed to act for users (delegation grants). Under a grant `use` is the user's
+	// own (tresor specs/059, spec 043), passed on only by a server whose rule lists `use`; a management verb
+	// listed here passes through the server only for a user who is an admin themselves - administration through a
+	// server acting for users (specs/009).
 	Actors []ActorRule `yaml:"actors"`
 	// Create is gone (specs/009): kept only to refuse a config that still has it, with a word on why
 	Create any `yaml:"create"`

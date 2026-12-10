@@ -342,10 +342,21 @@ func TestUseByType(t *testing.T) {
 	if r := f.do("GET", "/v1/secrets/user_after/grants", f.admin, ""); r.status != 200 || string(r.body) != "[]\n" {
 		t.Fatalf("a rule is no grant of the secret's: %s", r.body)
 	}
-	// through a server: its own use, the rules that name it too
+	// through a server: the user's own use (spec 043) - a rule that names the node gives its users nothing, one
+	// that names the user does
 	grant, _ := f.grantFor(node, f.alice)
-	if r := f.do("GET", "/v1/secrets/user_after", node, "", "Delegation", grant); r.status != 200 {
-		t.Fatalf("under a grant: %s", r.brief())
+	if r := f.do("GET", "/v1/secrets/user_after", node, "", "Delegation", grant); r.status != 404 {
+		t.Fatalf("the node's rule under a grant: %s", r.brief())
+	}
+	if r := f.do("PUT", "/admin/v1/types/user_hash/grants/analysts", f.admin, `{"principal":"role:analysts","verbs":["use"]}`); r.status != 200 {
+		t.Fatalf("the user's rule: %s", r.brief())
+	}
+	if r := f.do("GET", "/v1/secrets/user_after", node, "", "Delegation", grant); r.status != 200 ||
+		!slices.Equal(permissionsOf(t, r), []string{"use"}) {
+		t.Fatalf("the user's rule under a grant: %s", r.brief())
+	}
+	if r := f.do("DELETE", "/admin/v1/types/user_hash/grants/analysts", f.admin, ""); r.status != 204 {
+		t.Fatalf("the user's rule taken back: %s", r.brief())
 	}
 	// the rules as administrators see them
 	var rules []map[string]any
@@ -395,15 +406,23 @@ func TestUseByType(t *testing.T) {
 	}
 }
 
-// under a delegation grant, the actor's use by a rule counts at the grant's exchange as by a grant (review of spec
-// 042): the claims a generated value names are kept, the tokens it exchanges for are minted
+// under a delegation grant, the user's use by a rule counts at the grant's exchange as by a grant (review of spec
+// 042; spec 043: the user's, never the node's): the claims a generated value names are kept, the tokens it
+// exchanges for are minted
 func TestUseByTypeAtTheExchange(t *testing.T) {
 	f := newFixture(t, "")
 	node := f.idp.Service(t, "duckdb-secrets", "node", "nodes")
 	f.do("PUT", "/v1/secrets/who", f.admin, claimSecret) // type http: a claim generator
 	f.do("PUT", "/v1/secrets/echo", f.admin, `{"type":"http","provider":"config","params":{"bearer_token":"mint+exchange://echo-api"}}`)
+	// a rule that names the node: nothing minted for its users at the exchange
 	if r := f.do("PUT", "/admin/v1/types/http/grants/nodes", f.admin, `{"principal":"role:nodes","verbs":["use"]}`); r.status != 200 {
-		t.Fatalf("the rule: %s", r.brief())
+		t.Fatalf("the node's rule: %s", r.brief())
+	}
+	if g, r := f.grantFor(node, f.alice); g == "" || f.idp.Exchanges != 0 {
+		t.Fatalf("the node's rule at the exchange: %s, %d exchanges", r.brief(), f.idp.Exchanges)
+	}
+	if r := f.do("PUT", "/admin/v1/types/http/grants/analysts", f.admin, `{"principal":"role:analysts","verbs":["use"]}`); r.status != 200 {
+		t.Fatalf("the user's rule: %s", r.brief())
 	}
 	g, r := f.grantFor(node, f.alice)
 	if g == "" {
