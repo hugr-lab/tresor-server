@@ -97,7 +97,9 @@ longer carries the role; revoking by actor is per client.
 grants and the use-by-type rules that name them, as with their own login. Nothing granted to the server passes to
 its users. An actor rule's `use` lets the server pass that on, and without it nothing is used through the server. A grant
 lets its server use, until it ends, what its user may use. Name only servers you trust with that. A grant lives
-8 hours at most (1 by default), and a node revokes it when the session ends.
+8 hours at most (1 by default), and a node revokes it when the session ends. Under a grant, a verb the actor
+rule does not list is refused as `actor_not_allowed`. A verb it lists that the user does not hold is `no_verb`,
+as without a grant.
 
 For Microsoft Entra ID, see tresor's [Entra guide](https://hugr-lab.github.io/tresor/entra/).
 

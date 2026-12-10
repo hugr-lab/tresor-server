@@ -31,11 +31,11 @@ func TestGrantsAcrossReplicas(t *testing.T) {
 	b, bsrv := a.replica(t)
 	node := a.idp.Service(t, "duckdb-secrets", "node", "nodes")
 	a.do("PUT", "/v1/secrets/echo", a.admin, mintedSecret)
-	a.do("PUT", "/v1/secrets/echo/grants/n", a.admin, `{"principal":"role:nodes","verbs":["use"]}`)
-	a.do("PUT", "/v1/secrets/echo/grants/a", a.admin, `{"principal":"role:analysts","verbs":["use"]}`) // alice's own, through the node (spec 043)
+	// granted to the user's role only (spec 043): minted at the exchange all the same, and renewed from it
+	a.do("PUT", "/v1/secrets/echo/grants/a", a.admin, `{"principal":"role:analysts","verbs":["use"]}`)
 	g, r := a.grantFor(node, a.alice)
-	if g == "" {
-		t.Fatalf("exchange on a: %d %s", r.status, r.body)
+	if g == "" || a.idp.Exchanges != 1 {
+		t.Fatalf("exchange on a: %d %s, %d exchanges", r.status, r.body, a.idp.Exchanges)
 	}
 	if r := b.do("GET", "/v1/whoami", node, "", "Delegation", g); r.status != 200 || r.json(t)["subject"] != "alice-id" {
 		t.Fatalf("the grant on b: %d %s", r.status, r.body)

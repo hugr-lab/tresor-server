@@ -143,6 +143,28 @@ func TestDelegation(t *testing.T) {
 		}
 	}
 
+	// the refusal under a grant (tresor specs/059): a verb the server passes on that the user does not hold is
+	// no_verb, as without a grant; one it does not pass on is actor_not_allowed
+	for what, c := range map[string]struct {
+		method, path, body, grant, kind string
+	}{
+		"an admin's read, no use, through a server passing use": {"GET", "/v1/secrets/lake", "", viaAdmin, "no_verb"},
+		"a user's create through a server passing create":       {"PUT", "/v1/secrets/by_alice", s3Secret, viaAlice, "no_verb"},
+		"a user's update through a server passing update":       {"PUT", "/v1/secrets/shared", s3Secret, viaAlice, "no_verb"},
+		"a user's delete through a server passing delete":       {"DELETE", "/v1/secrets/shared", "", viaAlice, "no_verb"},
+		"a user's grant through a server passing grant":         {"PUT", "/v1/secrets/shared/grants/x", `{"principal":"role:x","verbs":["use"]}`, viaAlice, "no_verb"},
+		"a user's annotate through a server not passing it":     {"PATCH", "/v1/secrets/shared", `{"comment":"x"}`, aliceGrant, "actor_not_allowed"},
+		"an admin's create through a server not passing it":     {"PUT", "/v1/secrets/by_admin", s3Secret, adminGrant, "actor_not_allowed"},
+	} {
+		actor := adminNode
+		if c.grant == aliceGrant || c.grant == adminGrant {
+			actor = node
+		}
+		if r := f.do(c.method, c.path, actor, c.body, "Delegation", c.grant); r.status != 403 || r.problemType(t) != c.kind {
+			t.Errorf("%s: %d %s, want %s", what, r.status, r.body, c.kind)
+		}
+	}
+
 	// a grant cannot mint grants
 	if r := f.do("POST", "/v1/delegations", node, `{"subject_token":"`+f.carol+`"}`, "Delegation", aliceGrant); r.status != 403 {
 		t.Fatalf("an exchange under a grant: %d", r.status)

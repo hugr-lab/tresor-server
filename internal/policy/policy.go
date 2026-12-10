@@ -99,6 +99,12 @@ func (p *Policy) ActorVerbs(client, issuer string, principals []string) []string
 	return nil
 }
 
+// Passes says whether, under a delegation grant, the actor rule lets the server pass verb on (tresor specs/059): a
+// verb it does not pass is refused as actor_not_allowed, one it passes that the user does not hold as no_verb.
+func (p *Policy) Passes(c *auth.Caller, verb string) bool {
+	return slices.Contains(p.ActorVerbs(c.Actor, c.ActorIssuer, c.ActorPrincipals), verb)
+}
+
 // ActorAllowed says whether this server may act for users at all.
 func (p *Policy) ActorAllowed(client, issuer string, principals []string) bool {
 	return len(p.ActorVerbs(client, issuer, principals)) > 0

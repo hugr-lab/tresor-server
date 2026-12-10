@@ -857,10 +857,7 @@ func (s *Server) upsert(w http.ResponseWriter, r *http.Request, name string, cre
 		refused, isNew = nil, false // fn may run again, on a fresher secret (state.Store)
 		if current == nil {
 			if !s.mayCreate(r, c, created().Type) {
-				kind := "no_verb"
-				if c.Actor != "" {
-					kind = "actor_not_allowed"
-				}
+				kind, _ := s.refusal(c, "create")
 				refused = &refusal{http.StatusForbidden, kind, "the caller may not create " + strconv.Quote(name)}
 				return nil, errors.New("refused")
 			}
@@ -876,10 +873,7 @@ func (s *Server) upsert(w http.ResponseWriter, r *http.Request, name string, cre
 		if len(verbs) == 0 || (!slices.Contains(verbs, "update") && !s.mayCreate(r, c, next.Type)) {
 			// invisible, or not ours to create: the same answer as for a missing name the caller may not
 			// create - neither tells that the name exists
-			kind := "no_verb"
-			if c.Actor != "" {
-				kind = "actor_not_allowed"
-			}
+			kind, _ := s.refusal(c, "create")
 			refused = &refusal{http.StatusForbidden, kind, "the caller may not create " + strconv.Quote(name)}
 			return nil, errors.New("refused")
 		}
@@ -891,11 +885,8 @@ func (s *Server) upsert(w http.ResponseWriter, r *http.Request, name string, cre
 			return nil, errPrecondition
 		}
 		if !slices.Contains(verbs, "update") {
-			kind := "no_verb"
-			if c.Actor != "" {
-				kind = "actor_not_allowed" // through a server only for admins, as its policy lists (specs/009)
-			}
-			refused = &refusal{http.StatusForbidden, kind, "the caller's roles do not hold update"}
+			kind, detail := s.refusal(c, "update") // through a server only for admins, as its policy lists (specs/009)
+			refused = &refusal{http.StatusForbidden, kind, detail}
 			return nil, errors.New("refused")
 		}
 		if _, kind := s.of(r); kind == "secret" && s.policy.Scoped(c, current.Type) && !s.policy.Scoped(c, next.Type) {

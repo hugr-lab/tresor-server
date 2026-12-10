@@ -42,6 +42,11 @@ was meant to serve the user's own secrets, so the user's secret was reachable fr
     principals; still only when the actor rule lists `use`).
 - **The audit**: `roles` are the principals that decided, the user's under a grant too. `principal` is the user,
   and `actor` the server, as before.
+- **The refusal under a grant** (protocol.md *Actors*, tresor specs/059 in review). A verb the actor rule does not
+  list is `403 actor_not_allowed`. A verb it lists that the user does not hold is `403 no_verb`, as without a
+  grant. Examples: an administrator's read through a server that passes `use`, or a create by someone who is no
+  administrator through a server that passes `create`. Before, every refusal under a grant was `actor_not_allowed`.
+  A write to a name the caller cannot see keeps the answer of a create, so it never tells that the name exists.
 - **Unchanged**:
   - management through a server;
   - `create` through a server;
@@ -77,7 +82,11 @@ was meant to serve the user's own secrets, so the user's secret was reachable fr
 - `internal/api`:
   - `TestDelegation` covers the demo's case: the node's secret is `404` through a grant, and the user's is served;
     carol, with no roles, gets nothing; the listing under the grant is the user's; management probes on a secret
-    both may use are `403 actor_not_allowed`.
+    both may use are `403 actor_not_allowed`; a verb the server passes on that the user does not hold is
+    `no_verb` (an administrator's read, a create, an update, a delete and a grant by someone who is no
+    administrator).
+  - A minted secret granted to the user's role only: minted at the exchange (one IdP exchange), and renewed on
+    another replica six minutes later (`TestGrantsAcrossReplicas`).
   - `TestActorByRole`, the variables, a mint's rate bucket (two users of one server, each by their own grant), the
     audit's `roles`, the use-by-type rules at a read and at the exchange (a rule naming the node mints nothing for
     its users).
