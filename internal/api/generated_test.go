@@ -104,6 +104,7 @@ func TestGeneratedClaimsUnderGrant(t *testing.T) {
 	node := f.idp.Service(t, "duckdb-secrets", "node", "nodes")
 	f.do("PUT", "/v1/secrets/who", f.admin, claimSecret)
 	f.do("PUT", "/v1/secrets/who/grants/n", f.admin, `{"principal":"role:nodes","verbs":["use"]}`)
+	f.do("PUT", "/v1/secrets/who/grants/a", f.admin, `{"principal":"role:analysts","verbs":["use"]}`) // alice's own, through the node (spec 043)
 	g, r := f.grantFor(node, f.alice)
 	if g == "" {
 		t.Fatalf("exchange: %d %s", r.status, r.body)
@@ -253,7 +254,7 @@ func TestGeneratedUnderGrant(t *testing.T) {
 	node := f.idp.Service(t, "duckdb-secrets", "node", "nodes")
 	f.do("PUT", "/v1/secrets/echo", f.admin, `{"type":"http","provider":"config","params":{
 		"bearer_token":"mint+exchange://echo-api","extra_http_headers":{"type":"MAP(VARCHAR, VARCHAR)","value":{"X-User":"${claim://preferred_username}"}}}}`)
-	f.do("PUT", "/v1/secrets/echo/grants/n", f.admin, `{"principal":"role:nodes","verbs":["use"]}`)
+	f.do("PUT", "/v1/secrets/echo/grants/a", f.admin, `{"principal":"role:analysts","verbs":["use"]}`) // alice's own, through the node (spec 043)
 	g, r := f.grantFor(node, f.alice)
 	if g == "" || f.idp.Exchanges != 1 {
 		t.Fatalf("exchange: %d %s, %d exchanges", r.status, r.body, f.idp.Exchanges)
@@ -267,7 +268,7 @@ func TestGeneratedUnderGrant(t *testing.T) {
 	}
 	// a secret granted since names a claim the grant did not keep
 	f.do("PUT", "/v1/secrets/azp", f.admin, `{"type":"http","provider":"config","params":{"bearer_token":"mint+claim://azp"}}`)
-	f.do("PUT", "/v1/secrets/azp/grants/n", f.admin, `{"principal":"role:nodes","verbs":["use"]}`)
+	f.do("PUT", "/v1/secrets/azp/grants/a", f.admin, `{"principal":"role:analysts","verbs":["use"]}`)
 	if r := f.do("GET", "/v1/secrets/azp", node, "", "Delegation", g); r.status != 403 || !strings.Contains(string(r.body), "new session") {
 		t.Fatalf("a claim not kept: %d %s", r.status, r.body)
 	}

@@ -1,5 +1,5 @@
-// Package policy is the permission model (tresor specs/009, spec 002): admins manage, roles use, a delegation
-// grant acts with the server's own rights. It decides from the caller, the secret's grants, the use-by-type rule
+// Package policy is the permission model (tresor specs/009, spec 002): admins manage, roles use, under a
+// delegation grant the user's own `use` (tresor specs/059, spec 043). It decides from the caller, the secret's grants, the use-by-type rule
 // of its type (spec 042, which the API reads) and the configured policy (admins, actors) - no HTTP, no store: the
 // API asks it, and so do the console's views.
 package policy
@@ -99,6 +99,12 @@ func (p *Policy) ActorVerbs(client, issuer string, principals []string) []string
 	return nil
 }
 
+// Passes says whether, under a delegation grant, the actor rule lets the server pass verb on (tresor specs/059): a
+// verb it does not pass is refused as actor_not_allowed, one it passes that the user does not hold as no_verb.
+func (p *Policy) Passes(c *auth.Caller, verb string) bool {
+	return slices.Contains(p.ActorVerbs(c.Actor, c.ActorIssuer, c.ActorPrincipals), verb)
+}
+
 // ActorAllowed says whether this server may act for users at all.
 func (p *Policy) ActorAllowed(client, issuer string, principals []string) bool {
 	return len(p.ActorVerbs(client, issuer, principals)) > 0
@@ -113,9 +119,10 @@ func (p *Policy) Verbs(c *auth.Caller, sec *state.Secret) []string {
 // SecretVerbs is what the caller may do with a secret (specs/009, spec 042): `use` when a grant, or the
 // use-by-type rule of its type (rule: that rule's grants), names one of its roles or groups; the management verbs
 // for an administrator of every secret, and an administrator's of some types on a secret of one of them (an
-// administrator implies no `use`). Under a delegation grant `use` is the ACTOR's (a user gets nothing beyond what
-// the server was granted, and the rules that name the server), and a management verb passes only for a user who is
-// an administrator, when the actor policy lists it - administration through a server acting for users.
+// administrator implies no `use`). Under a delegation grant `use` is the USER's own (tresor specs/059, spec 043:
+// their grants and the rules that name them, as with their own login; nothing granted to the server passes to
+// them), through a server whose actor rule lists `use`; a management verb passes only for a user who is an
+// administrator, when the actor policy lists it - administration through a server acting for users.
 func (p *Policy) SecretVerbs(c *auth.Caller, sec *state.Secret, rule []state.Grant) []string {
 	return p.verbs(c, sec, rule, true)
 }
@@ -131,7 +138,8 @@ func (p *Policy) verbs(c *auth.Caller, sec *state.Secret, rule []state.Grant, ty
 	}
 	if c.Actor != "" {
 		allowed := p.ActorVerbs(c.Actor, c.ActorIssuer, c.ActorPrincipals)
-		if slices.Contains(allowed, "use") && (Usable(sec, c.ActorPrincipals) || granted(rule, c.ActorPrincipals)) {
+		// the user's own use, passed on only by a server its actor rule lets use (spec 043)
+		if slices.Contains(allowed, "use") && (Usable(sec, c.Principals) || granted(rule, c.Principals)) {
 			out = append(out, "use")
 		}
 		// administration through a server: the user's own administrator role, and the verbs the policy lets it pass on

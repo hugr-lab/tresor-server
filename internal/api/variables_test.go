@@ -175,14 +175,24 @@ func TestVariablesPermissions(t *testing.T) {
 	if r := f.do("PUT", "/v1/variables/w", f.admin, `{"value":" REF+notes"}`); r.status != 422 {
 		t.Fatalf("a near miss of a reference: %d", r.status)
 	}
-	// a server for alice: use by the actor's grants; management is not passed on to a non-admin user
-	node := f.idp.Service(t, "duckdb-secrets", "node", "analysts")
+	// a server for alice: use by her own grants (spec 043), never the node's; management is not passed on to a
+	// non-admin user
+	node := f.idp.Service(t, "duckdb-secrets", "node", "nodes")
+	f.do("PUT", "/v1/variables/nodes_only", f.admin, `{"value":"n"}`)
+	f.do("PUT", "/v1/variables/nodes_only/grants/n", f.admin, `{"principal":"role:nodes","verbs":["use"]}`)
 	g, r := f.grantFor(node, f.alice)
 	if g == "" {
 		t.Fatalf("exchange: %d %s", r.status, r.body)
 	}
 	if r := f.do("GET", "/v1/variables/v", node, "", "Delegation", g); r.status != 200 || r.json(t)["value"] != "y" {
 		t.Fatalf("through a server: %d %s", r.status, r.body)
+	}
+	if r := f.do("GET", "/v1/variables/nodes_only", node, "", "Delegation", g); r.status != 404 {
+		t.Fatalf("the node's own through a server: %d %s", r.status, r.body)
+	}
+	if l := f.do("GET", "/v1/variables", node, "", "Delegation", g); l.status != 200 ||
+		!strings.Contains(string(l.body), `"name":"v"`) || strings.Contains(string(l.body), "nodes_only") {
+		t.Fatalf("the listing through a server: %d %s", l.status, l.body)
 	}
 	if r := f.do("DELETE", "/v1/variables/v", node, "", "Delegation", g); r.status != 403 {
 		t.Fatalf("a delete through a server for a user: %d %s", r.status, r.body)

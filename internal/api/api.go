@@ -1,6 +1,7 @@
 // Package api is the duckdb-secrets/1 HTTP surface (tresor specs/003,
 // website/docs/protocol.md). Every decision uses the caller's own principals - under a delegation grant, the
-// actor's for `use` (specs/009); nothing here logs a token or a secret's material.
+// user's own (tresor specs/059, spec 043), passed on as the actor rule lets the server; nothing here logs a
+// token or a secret's material.
 //
 // Taken over from tresor's reference server at 6133d0d (MIT, the same owner; see NOTICE). specs/NNN here are
 // tresor's specs; spec NNN (with a space) are this repository's.
@@ -352,7 +353,7 @@ func readJSON(r *http.Request, into any) error {
 
 // --- permissions ------------------------------------------------------------------------------------
 
-// visible fetches a secret the caller holds any verb on (under a grant: the actor's use, an admin's management
+// visible fetches a secret the caller holds any verb on (under a grant: the user's use, an admin's management
 // through it); an invisible one is the same 404 as a missing one, so a name's existence does not leak. A secret
 // that does not verify (the Kubernetes store) is 500 to an administrator only: no one else can be shown to hold
 // a verb on it.
@@ -856,10 +857,7 @@ func (s *Server) upsert(w http.ResponseWriter, r *http.Request, name string, cre
 		refused, isNew = nil, false // fn may run again, on a fresher secret (state.Store)
 		if current == nil {
 			if !s.mayCreate(r, c, created().Type) {
-				kind := "no_verb"
-				if c.Actor != "" {
-					kind = "actor_not_allowed"
-				}
+				kind, _ := s.refusal(c, "create")
 				refused = &refusal{http.StatusForbidden, kind, "the caller may not create " + strconv.Quote(name)}
 				return nil, errors.New("refused")
 			}
@@ -875,10 +873,7 @@ func (s *Server) upsert(w http.ResponseWriter, r *http.Request, name string, cre
 		if len(verbs) == 0 || (!slices.Contains(verbs, "update") && !s.mayCreate(r, c, next.Type)) {
 			// invisible, or not ours to create: the same answer as for a missing name the caller may not
 			// create - neither tells that the name exists
-			kind := "no_verb"
-			if c.Actor != "" {
-				kind = "actor_not_allowed"
-			}
+			kind, _ := s.refusal(c, "create")
 			refused = &refusal{http.StatusForbidden, kind, "the caller may not create " + strconv.Quote(name)}
 			return nil, errors.New("refused")
 		}
@@ -890,11 +885,8 @@ func (s *Server) upsert(w http.ResponseWriter, r *http.Request, name string, cre
 			return nil, errPrecondition
 		}
 		if !slices.Contains(verbs, "update") {
-			kind := "no_verb"
-			if c.Actor != "" {
-				kind = "actor_not_allowed" // through a server only for admins, as its policy lists (specs/009)
-			}
-			refused = &refusal{http.StatusForbidden, kind, "the caller's roles do not hold update"}
+			kind, detail := s.refusal(c, "update") // through a server only for admins, as its policy lists (specs/009)
+			refused = &refusal{http.StatusForbidden, kind, detail}
 			return nil, errors.New("refused")
 		}
 		if _, kind := s.of(r); kind == "secret" && s.policy.Scoped(c, current.Type) && !s.policy.Scoped(c, next.Type) {

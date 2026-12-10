@@ -253,10 +253,11 @@ func (s *Server) checkMinted(token *mint.Token, audience string) error {
 	return nil
 }
 
-// grantGenerators are the generators of every dynamic secret the actor may use - by a grant, or the use-by-type
-// rule of its type (spec 042) - (spec 023; the token_exchange alias's too): what a grant's exchange mints now,
-// and the claims it keeps.
-func (s *Server) grantGenerators(ctx context.Context, actor *auth.Caller) []*generator {
+// grantGenerators are the generators of every dynamic secret the grant's user may use through it - by a grant, or
+// the use-by-type rule of its type (spec 042; spec 043: the user's own) - (spec 023; the token_exchange alias's
+// too): what a grant's exchange mints now, and the claims it keeps. The exchange calls it only when the actor rule
+// lists `use`.
+func (s *Server) grantGenerators(ctx context.Context, user *auth.Caller) []*generator {
 	secrets, err := s.store.List(ctx)
 	if err != nil {
 		s.log.Error("store read failed", "error", err.Error())
@@ -277,7 +278,7 @@ func (s *Server) grantGenerators(ctx context.Context, actor *auth.Caller) []*gen
 		s.log.Error("store read failed", "error", err.Error())
 	}
 	for _, v := range vars {
-		if !v.Dynamic || !policy.Usable(v, actor.Principals) {
+		if !v.Dynamic || !policy.Usable(v, user.Principals) {
 			continue
 		}
 		full, err := s.store.Variables().Get(ctx, v.Name)
@@ -296,8 +297,8 @@ func (s *Server) grantGenerators(ctx context.Context, actor *auth.Caller) []*gen
 		}
 	}
 	for _, listed := range secrets {
-		if isDynamic(listed) && (policy.Usable(listed, actor.Principals) ||
-			policy.UsableByRule(rules[listed.Type], actor.Principals)) {
+		if isDynamic(listed) && (policy.Usable(listed, user.Principals) ||
+			policy.UsableByRule(rules[listed.Type], user.Principals)) {
 			sec, err := s.store.Get(ctx, listed.Name) // a list carries no params: the generators are in them
 			if err != nil {
 				s.log.Error("store read failed", "secret", listed.Name, "error", err.Error())
@@ -312,13 +313,13 @@ func (s *Server) grantGenerators(ctx context.Context, actor *auth.Caller) []*gen
 			}
 		}
 	}
-	// a login's inputs may take the user's claims: kept with the grant when its server may use a login
+	// a login's inputs may take the user's claims: kept with the grant when its user may use a login
 	for _, gen := range out {
 		if gen.kind != "login" {
 			continue
 		}
 		for _, listed := range secrets {
-			if !isLogin(listed) || !policy.Usable(listed, actor.Principals) {
+			if !isLogin(listed) || !policy.Usable(listed, user.Principals) {
 				continue
 			}
 			if sec, err := s.store.Get(ctx, listed.Name); err == nil {
@@ -334,7 +335,7 @@ func (s *Server) grantGenerators(ctx context.Context, actor *auth.Caller) []*gen
 }
 
 // mintAtGrant: at a grant's exchange, the user's token is exchanged - with a refresh token - for every
-// audience the actor may mint, concurrently and under one deadline; the results are stored with the grant.
+// audience the user may mint through it, concurrently and under one deadline; the results are stored with the grant.
 // The subject token is kept (sealed) until it expires, for what could not be minted now.
 func (s *Server) mintAtGrant(ctx context.Context, user *auth.Caller, subject string, actor *auth.Caller,
 	gens []*generator) map[string]mintResult {
@@ -522,7 +523,7 @@ func (s *Server) mintedForGrant(r *http.Request, gr *grant, key, audience, scope
 		case !gr.keepsSubject:
 			return nil, refusedMint("this grant carries no minted tokens: a new session mints them")
 		default:
-			// nothing minted yet (an outage at the exchange, or a secret granted to the server since): from
+			// nothing minted yet (an outage at the exchange, or a secret granted to the user since): from
 			// the subject token, while it lives
 			subject, err := s.store.Delegations().SubjectToken(ctx, gr.idHash, s.now())
 			if errors.Is(err, state.ErrNotFound) {

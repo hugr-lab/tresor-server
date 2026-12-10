@@ -170,9 +170,9 @@ GRANT … -- use, to the narrow role that restores backups
 ```
 
 
-1. **Who.** The caller holds `use` on the secret, as for a read. Under a delegation grant, that is the server's own
-   grants, and both identities are audited. A secret it cannot see is `404`; one it sees with no `use` is `403
-   no_verb` (under a grant `actor_not_allowed`). A param whose stored value is not `mint+<operation>://…` for the
+1. **Who.** The caller holds `use` on the secret, as for a read. Under a delegation grant, that is the user's own
+   grants (spec 043), and both identities are audited. A secret it cannot see is `404`; one it sees with no `use` is `403
+   no_verb` (under a grant through a server whose actor rule does not list `use`, `actor_not_allowed`). A param whose stored value is not `mint+<operation>://…` for the
    operation the request names (`unwrap`: the one this version serves) is `404`; a request with no `operation` is
    the one `422`. The record is judged as read with its material: deleted and written anew between the reads (as a
    key record, or without the caller's `use`), it is not served. The key record needs no grant: the service reads

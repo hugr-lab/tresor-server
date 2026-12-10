@@ -34,7 +34,7 @@ Container Apps, AKS and Log Analytics collect stdout with no set-up.
 - **`outcome`** is `ok`, `denied`, `invalid`, `precondition`, `refused` (the IdP's) or `error`. A refusal
   or an error also has a `reason`, in the protocol's terms (`no_verb`, `not_found`, `unauthenticated`, …).
 - **`principal`** is the caller. **`actor`** is the server acting for the caller under a delegation grant.
-  **`roles`** are the principals that decided: under a grant, the server's own.
+  **`roles`** are the principals that decided: the caller's, under a grant the user's own (spec 043).
 - **A request that ended with no answer**, cancelled or failed inside, is `error`, with `reason: abandoned`.
 - **An invisible name**: the caller gets the protocol's `404`, and the audit records the name with
   `denied`. Whoever reads the audit sees every name, and who used it.

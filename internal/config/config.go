@@ -864,9 +864,10 @@ type ServiceRule struct {
 type Policy struct {
 	// Admins manage secrets: every secret, or (spec 042) the secrets of some types only
 	Admins []Admin `yaml:"admins"`
-	// Actors are the servers allowed to act for users (delegation grants). Under a grant `use` is the actor's
-	// own (what an admin granted the server); a management verb listed here passes through the server only for
-	// a user who is an admin themselves - administration through a server acting for users (specs/009).
+	// Actors are the servers allowed to act for users (delegation grants). Under a grant `use` is the user's
+	// own (tresor specs/059, spec 043), passed on only by a server whose rule lists `use`; a management verb
+	// listed here passes through the server only for a user who is an admin themselves - administration through a
+	// server acting for users (specs/009).
 	Actors []ActorRule `yaml:"actors"`
 	// Create is gone (specs/009): kept only to refuse a config that still has it, with a word on why
 	Create any `yaml:"create"`
@@ -1002,10 +1003,10 @@ func adminHook(_, to reflect.Type, data any) (any, error) {
 	return a, nil
 }
 
-// ActorRule lets a service (a client: principal) act for users with the verbs listed: `use` (its own grants),
-// and the management verbs and `create` it may pass on for admins. Issuer, when set, pins the actor to the
-// issuer its token must come from: a client: name is not issuer-qualified, and a same-named client of another
-// configured issuer must not pass for it.
+// ActorRule lets a service (a client: principal) act for users with the verbs listed: `use` (it passes the user's
+// own on, spec 043), and the management verbs and `create` it may pass on for admins. Issuer, when set, pins the
+// actor to the issuer its token must come from: a client: name is not issuer-qualified, and a same-named client of
+// another configured issuer must not pass for it.
 type ActorRule struct {
 	Principal string   `yaml:"principal"`
 	Issuer    string   `yaml:"issuer"`

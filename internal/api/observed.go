@@ -164,17 +164,13 @@ func (s *Server) begin(r *http.Request, w http.ResponseWriter) (*http.Request, *
 	return r.WithContext(ctx), o, span
 }
 
-// who is the event's principal, actor and the roles that decided: under a delegation grant the actor's own
-// (specs/009), else the caller's.
+// who is the event's principal, actor and the roles that decided: the caller's - under a delegation grant the
+// user's own, which decide its use and its management (tresor specs/059, spec 043).
 func who(c *auth.Caller) (principal, actor string, roles []string) {
 	if c == nil {
 		return "", "", nil
 	}
-	ps := c.Principals
-	if c.Actor != "" {
-		ps = c.ActorPrincipals
-	}
-	for _, p := range ps {
+	for _, p := range c.Principals {
 		if !strings.HasPrefix(p, "subject:") {
 			roles = append(roles, p)
 		}

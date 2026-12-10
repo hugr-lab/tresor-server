@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 
@@ -134,11 +135,12 @@ func TestAuditLevels(t *testing.T) {
 	}
 }
 
-// under a delegation grant: the user is the principal, the server the actor - never the grant's id
+// under a delegation grant: the user is the principal, the server the actor, the roles that decided the user's
+// own (spec 043) - never the grant's id
 func TestAuditDelegation(t *testing.T) {
 	f := newFixture(t, "")
 	buf := audited(f, audit.All)
-	node := f.idp.Service(t, "duckdb-secrets", "node", "analysts")
+	node := f.idp.Service(t, "duckdb-secrets", "node", "nodes")
 	f.do("PUT", "/v1/secrets/lake", f.admin, s3Secret)
 	f.do("PUT", "/v1/secrets/lake/grants/a", f.admin, `{"principal":"role:analysts","verbs":["use"]}`)
 	g, r := f.grantFor(node, f.alice)
@@ -151,7 +153,8 @@ func TestAuditDelegation(t *testing.T) {
 		t.Fatalf("the exchange: %+v", es)
 	}
 	read := find(es, audit.KindRead, "ok", "lake")
-	if read == nil || read.Actor != "client:node" || !strings.Contains(read.Principal, "alice") {
+	if read == nil || read.Actor != "client:node" || !strings.Contains(read.Principal, "alice") ||
+		!slices.Equal(read.Roles, []string{"role:analysts"}) {
 		t.Fatalf("a read through a server: %+v", read)
 	}
 	if strings.Contains(buf.String(), g) {
@@ -322,7 +325,7 @@ func TestAuditMintAtExchange(t *testing.T) {
 	buf := audited(f, audit.All)
 	node := f.idp.Service(t, "duckdb-secrets", "node", "nodes")
 	f.do("PUT", "/v1/secrets/echo", f.admin, mintedSecret)
-	f.do("PUT", "/v1/secrets/echo/grants/n", f.admin, `{"principal":"role:nodes","verbs":["use"]}`)
+	f.do("PUT", "/v1/secrets/echo/grants/a", f.admin, `{"principal":"role:analysts","verbs":["use"]}`) // alice's own (spec 043)
 	if g, r := f.grantFor(node, f.alice); g == "" {
 		t.Fatalf("exchange: %d %s", r.status, r.body)
 	}

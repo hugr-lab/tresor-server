@@ -229,7 +229,7 @@ func (s *Server) loginField(r *http.Request, c *auth.Caller, consumer *state.Sec
 }
 
 // findLogin: the login a generator names, or the one for the effective user by the consumer's scope - usable
-// under the caller's grants (a role's or a group's, under a delegation grant the server's), bound to no user or
+// under the caller's grants (a role's or a group's, under a delegation grant the user's own: spec 043), bound to no user or
 // to the effective user, its scope covering the consumer's.
 func (s *Server) findLogin(r *http.Request, c *auth.Caller, consumer *state.Secret, gen *generator) (*state.Secret, *login.Spec, *mintProblem) {
 	ctx := r.Context()

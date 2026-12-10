@@ -51,9 +51,8 @@ func TestGeneratedVariables(t *testing.T) {
 	if !strings.Contains(string(list.body), `"name":"who"`) || strings.Count(string(list.body), `"sensitive":true`) != 2 {
 		t.Fatalf("listed sensitive: %s", list.body)
 	}
-	// under a delegation grant, the grant's user's
+	// under a delegation grant, the grant's user's: by her own grant of the variable (spec 043)
 	node := f.idp.Service(t, "duckdb-secrets", "node", "nodes")
-	f.do("PUT", "/v1/variables/who/grants/n", f.admin, `{"principal":"role:nodes","verbs":["use"]}`)
 	g, gr := f.grantFor(node, f.alice)
 	if g == "" {
 		t.Fatalf("exchange: %d %s", gr.status, gr.body)

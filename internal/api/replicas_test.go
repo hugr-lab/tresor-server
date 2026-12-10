@@ -31,10 +31,11 @@ func TestGrantsAcrossReplicas(t *testing.T) {
 	b, bsrv := a.replica(t)
 	node := a.idp.Service(t, "duckdb-secrets", "node", "nodes")
 	a.do("PUT", "/v1/secrets/echo", a.admin, mintedSecret)
-	a.do("PUT", "/v1/secrets/echo/grants/n", a.admin, `{"principal":"role:nodes","verbs":["use"]}`)
+	// granted to the user's role only (spec 043): minted at the exchange all the same, and renewed from it
+	a.do("PUT", "/v1/secrets/echo/grants/a", a.admin, `{"principal":"role:analysts","verbs":["use"]}`)
 	g, r := a.grantFor(node, a.alice)
-	if g == "" {
-		t.Fatalf("exchange on a: %d %s", r.status, r.body)
+	if g == "" || a.idp.Exchanges != 1 {
+		t.Fatalf("exchange on a: %d %s, %d exchanges", r.status, r.body, a.idp.Exchanges)
 	}
 	if r := b.do("GET", "/v1/whoami", node, "", "Delegation", g); r.status != 200 || r.json(t)["subject"] != "alice-id" {
 		t.Fatalf("the grant on b: %d %s", r.status, r.body)
@@ -96,7 +97,7 @@ func TestRenewalRaceKeepsTheGoodToken(t *testing.T) {
 	f := newFixture(t, "")
 	node := f.idp.Service(t, "duckdb-secrets", "node", "nodes")
 	f.do("PUT", "/v1/secrets/echo", f.admin, mintedSecret)
-	f.do("PUT", "/v1/secrets/echo/grants/n", f.admin, `{"principal":"role:nodes","verbs":["use"]}`)
+	f.do("PUT", "/v1/secrets/echo/grants/a", f.admin, `{"principal":"role:analysts","verbs":["use"]}`) // alice's own (spec 043)
 	g, r := f.grantFor(node, f.alice)
 	if g == "" {
 		t.Fatalf("exchange: %d %s", r.status, r.body)
@@ -127,7 +128,7 @@ func TestRenewedTokenStoreFails(t *testing.T) {
 	f := newFixture(t, "")
 	node := f.idp.Service(t, "duckdb-secrets", "node", "nodes")
 	f.do("PUT", "/v1/secrets/echo", f.admin, mintedSecret)
-	f.do("PUT", "/v1/secrets/echo/grants/n", f.admin, `{"principal":"role:nodes","verbs":["use"]}`)
+	f.do("PUT", "/v1/secrets/echo/grants/a", f.admin, `{"principal":"role:analysts","verbs":["use"]}`) // alice's own (spec 043)
 	g, _ := f.grantFor(node, f.alice)
 	d := wrapDelegations(f)
 	fails := 2
