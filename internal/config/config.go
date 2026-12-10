@@ -903,8 +903,13 @@ func (a *Admin) UnmarshalYAML(n *yaml.Node) error {
 		return fmt.Errorf("line %d: an administrator is a principal, or {principal, issuer, types}", n.Line)
 	}
 	for i := 0; i+1 < len(n.Content); i += 2 {
-		if k := n.Content[i].Value; k != "principal" && k != "issuer" && k != "types" {
-			return fmt.Errorf("line %d: field %s not found in type config.Admin", n.Content[i].Line, k)
+		k, v := n.Content[i], n.Content[i+1]
+		if k.Value != "principal" && k.Value != "issuer" && k.Value != "types" {
+			return fmt.Errorf("line %d: field %s not found in type config.Admin", k.Line, k.Value)
+		}
+		if k.Value == "types" && v.Tag == "!!null" {
+			// null is no list: never read as "no types", which is every secret
+			return fmt.Errorf("line %d: %s", v.Line, errNullTypes)
 		}
 	}
 	type plain Admin
@@ -932,13 +937,69 @@ func (a Admin) MarshalJSON() ([]byte, error) {
 	return json.Marshal(out)
 }
 
-// adminFromText decodes a text where an administrator belongs (a TRESOR_POLICY__ADMINS list, read as YAML) as
-// its principal.
-func adminFromText(from, to reflect.Type, data any) (any, error) {
-	if to == reflect.TypeOf(Admin{}) && from.Kind() == reflect.String {
-		return Admin{Principal: data.(string)}, nil
+// errNullTypes: a mapping's types present but null (`types:`, `types: ~`) - never read as no types, which would
+// make the entry an administrator of every secret.
+const errNullTypes = "types is null: list the types, or leave the key out for an administrator of every secret"
+
+// adminHook decodes what stands where an administrator belongs, past viper (a TRESOR_POLICY__ADMINS list, read as
+// YAML; the file's, checked as written already): a text is the principal; a mapping takes principal, issuer and
+// types as written - no other key, types a list of texts, never null.
+func adminHook(_, to reflect.Type, data any) (any, error) {
+	if to != reflect.TypeOf(Admin{}) {
+		return data, nil
 	}
-	return data, nil
+	var m map[string]any
+	switch v := data.(type) {
+	case string:
+		return Admin{Principal: v}, nil
+	case map[string]any:
+		m = v
+	case map[any]any:
+		m = make(map[string]any, len(v))
+		for k, e := range v {
+			key, ok := k.(string)
+			if !ok {
+				return nil, errors.New("an administrator's key is not a text")
+			}
+			m[key] = e
+		}
+	default:
+		return data, nil
+	}
+	var a Admin
+	for k, v := range m {
+		switch k {
+		case "principal", "issuer":
+			text, ok := v.(string)
+			if !ok {
+				return nil, fmt.Errorf("an administrator's %s is not a text", k)
+			}
+			if k == "principal" {
+				a.Principal = text
+			} else {
+				a.Issuer = text
+			}
+		case "types":
+			list, ok := v.([]any)
+			if v == nil {
+				return nil, errors.New(errNullTypes)
+			}
+			if !ok {
+				return nil, errors.New("an administrator's types is not a list")
+			}
+			a.Types = make([]string, 0, len(list))
+			for _, e := range list {
+				text, ok := e.(string)
+				if !ok {
+					return nil, errors.New("an administrator's type is not a text")
+				}
+				a.Types = append(a.Types, text)
+			}
+		default:
+			return nil, fmt.Errorf("field %s not found in type config.Admin", k)
+		}
+	}
+	return a, nil
 }
 
 // ActorRule lets a service (a client: principal) act for users with the verbs listed: `use` (its own grants),

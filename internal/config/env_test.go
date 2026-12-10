@@ -289,8 +289,16 @@ func TestEnvTypeScopedAdmins(t *testing.T) {
 	if !reflect.DeepEqual(cfg.Policy.Admins, want) {
 		t.Fatalf("from the environment: %+v", cfg.Policy.Admins)
 	}
-	t.Setenv("TRESOR_POLICY__ADMINS", "[{principal: client:writer, issuer: 'https://idp.example/realms/x', types: [x], extra: 1}]")
-	if _, _, err := loadEnv(""); err == nil {
-		t.Fatal("an unknown key from the environment: accepted")
+	for what, admins := range map[string]string{
+		"an unknown key":         "[{principal: client:writer, issuer: 'https://idp.example/realms/x', types: [x], extra: 1}]",
+		"null types":             "[{principal: client:writer, issuer: 'https://idp.example/realms/x', types: ~}]",
+		"types as a text":        "[{principal: client:writer, issuer: 'https://idp.example/realms/x', types: ''}]",
+		"a key in capitals":      "[{principal: client:writer, issuer: 'https://idp.example/realms/x', Types: [x]}]",
+		"a type that is no text": "[{principal: client:writer, issuer: 'https://idp.example/realms/x', types: [[x]]}]",
+	} {
+		t.Setenv("TRESOR_POLICY__ADMINS", admins)
+		if _, _, err := loadEnv(""); err == nil {
+			t.Errorf("%s from the environment: accepted", what)
+		}
 	}
 }

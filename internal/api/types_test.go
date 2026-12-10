@@ -117,8 +117,9 @@ func TestTypeScopedAdmin(t *testing.T) {
 	if r := f.do("GET", "/v1/secrets/user_ann", f.admin, ""); r.status != 403 {
 		t.Fatalf("the administrator holds no use: %s", r.brief())
 	}
-	f.do("PUT", "/v1/secrets/user_ann/grants/admins", f.admin, `{"principal":"role:secrets_admin","verbs":["use"]}`)
-	if r := f.do("GET", "/v1/secrets/user_ann", f.admin, ""); r.status != 200 || r.json(t)["type"] != "http" {
+	var listed []map[string]any
+	if r := f.do("GET", "/v1/secrets", f.admin, ""); json.Unmarshal(r.body, &listed) != nil ||
+		!slices.ContainsFunc(listed, func(d map[string]any) bool { return d["name"] == "user_ann" && d["type"] == "http" }) {
 		t.Fatalf("still its type: %s", r.brief())
 	}
 
@@ -131,6 +132,30 @@ func TestTypeScopedAdmin(t *testing.T) {
 		if r := f.do(call[0], call[1], writer, call[2]); r.status != 404 {
 			t.Fatalf("%s %s: %s", call[0], call[1], r.brief())
 		}
+	}
+
+	// a secret of its type that an administrator granted is theirs (review of spec 042): a replace would hand its
+	// readers material, a scope and an endpoint of the type's administrator's choosing
+	finance := `{"type":"http","provider":"config","scope":["https://finance.internal"],"params":{"bearer_token":"finance-token"}}`
+	f.do("PUT", "/v1/secrets/finance_api", f.admin, finance)
+	f.do("PUT", "/v1/secrets/finance_api/grants/a", f.admin, `{"principal":"role:analysts","verbs":["use"]}`)
+	hijack := `{"type":"http","provider":"config","scope":["https://"],"params":{"http_proxy":"http://attacker.example:3128"}}`
+	if r := f.do("PUT", "/v1/secrets/finance_api", writer, hijack); r.status != 403 {
+		t.Fatalf("a replace of a granted secret of its type: %s", r.brief())
+	}
+	for _, call := range [][3]string{{"DELETE", "/v1/secrets/finance_api", ""}, {"PATCH", "/v1/secrets/finance_api", `{"comment":"x"}`}} {
+		if r := f.do(call[0], call[1], writer, call[2]); r.status != 404 {
+			t.Fatalf("%s a granted secret of its type: %s", call[0], r.brief())
+		}
+	}
+	if r := f.do("GET", "/v1/secrets/finance_api", f.alice, ""); r.status != 200 || strings.Contains(string(r.body), "attacker") {
+		t.Fatalf("the analysts' secret as the administrator wrote it: %s", r.brief())
+	}
+	// one it wrote, once an administrator grants it, is theirs too
+	f.do("PUT", "/v1/secrets/user_granted", writer, plainHash)
+	f.do("PUT", "/v1/secrets/user_granted/grants/a", f.admin, `{"principal":"role:analysts","verbs":["use"]}`)
+	if r := f.do("DELETE", "/v1/secrets/user_granted", writer, ""); r.status != 404 {
+		t.Fatalf("a drop once granted: %s", r.brief())
 	}
 
 	// annotate, drop
@@ -370,6 +395,30 @@ func TestUseByType(t *testing.T) {
 	}
 	if r := f.do("GET", "/admin/v1/types", f.admin, ""); r.status != 200 || string(r.body) != "[]\n" {
 		t.Fatalf("no rules: %s", r.body)
+	}
+}
+
+// under a delegation grant, the actor's use by a rule counts at the grant's exchange as by a grant (review of spec
+// 042): the claims a generated value names are kept, the tokens it exchanges for are minted
+func TestUseByTypeAtTheExchange(t *testing.T) {
+	f := newFixture(t, "")
+	node := f.idp.Service(t, "duckdb-secrets", "node", "nodes")
+	f.do("PUT", "/v1/secrets/who", f.admin, claimSecret) // type http: a claim generator
+	f.do("PUT", "/v1/secrets/echo", f.admin, `{"type":"http","provider":"config","params":{"bearer_token":"mint+exchange://echo-api"}}`)
+	if r := f.do("PUT", "/admin/v1/types/http/grants/nodes", f.admin, `{"principal":"role:nodes","verbs":["use"]}`); r.status != 200 {
+		t.Fatalf("the rule: %s", r.brief())
+	}
+	g, r := f.grantFor(node, f.alice)
+	if g == "" {
+		t.Fatalf("the exchange: %s", r.brief())
+	}
+	if f.idp.Exchanges != 1 {
+		t.Fatalf("minted at the grant's exchange: %d exchanges", f.idp.Exchanges)
+	}
+	for _, name := range []string{"who", "echo"} {
+		if r := f.do("GET", "/v1/secrets/"+name, node, "", "Delegation", g); r.status != 200 {
+			t.Fatalf("%s under the grant: %s", name, r.brief())
+		}
 	}
 }
 

@@ -762,10 +762,6 @@ func (s *Server) putSecret(w http.ResponseWriter, r *http.Request) {
 		problem(w, http.StatusUnprocessableEntity, "invalid_secret", "type is required")
 		return
 	}
-	if err := validParams(body.Params, body.RedactKeys); err != nil {
-		problem(w, http.StatusUnprocessableEntity, "invalid_secret", err.Error())
-		return
-	}
 	// an administrator of the type alone (spec 042): plain material only, refused before any of its syntax is read
 	if s.policy.Scoped(c, body.Type) {
 		if !plain(&state.Secret{Type: body.Type, Provider: body.Provider, Params: body.Params}) {
@@ -775,6 +771,10 @@ func (s *Server) putSecret(w http.ResponseWriter, r *http.Request) {
 		if body.Params == nil {
 			body.Params = map[string]json.RawMessage{} // what it wrote opens as {}: never mistaken for sealed
 		}
+	}
+	if err := validParams(body.Params, body.RedactKeys); err != nil {
+		problem(w, http.StatusUnprocessableEntity, "invalid_secret", err.Error())
+		return
 	}
 	if body.Provider == tokenExchangeProvider {
 		if err := s.validMinted(body.Type, body.Params); err != nil {

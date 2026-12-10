@@ -178,6 +178,12 @@ func Usable(sec *state.Secret, principals []string) bool {
 	return granted(sec.Grants, principals)
 }
 
+// UsableByRule: the use-by-type rule of a secret's type (spec 042: rule, its grants) gives `use` to one of these
+// principals.
+func UsableByRule(rule []state.Grant, principals []string) bool {
+	return granted(rule, principals)
+}
+
 // granted says whether one of grants gives `use` to one of these principals: a role: or group: grant only.
 func granted(grants []state.Grant, principals []string) bool {
 	for _, g := range grants {

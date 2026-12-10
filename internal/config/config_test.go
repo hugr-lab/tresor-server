@@ -951,6 +951,12 @@ func TestTypeScopedAdmins(t *testing.T) {
 		"an administrator already": "    - client:writer\n" + `    - {principal: client:writer, issuer: ` + issuer + `, types: [http]}` + "\n",
 		"listed twice":             `    - {principal: client:writer, issuer: ` + issuer + `, types: [http]}` + "\n" + `    - {principal: client:writer, issuer: ` + issuer + `/, types: [s3]}` + "\n",
 		"a list":                   "    - [client:writer]\n",
+		// null types is no list: never an administrator of every secret (review of spec 042)
+		"null types":            `    - {principal: client:writer, issuer: ` + issuer + `, types: ~}` + "\n",
+		"null types, spelled":   `    - {principal: client:writer, issuer: ` + issuer + `, types: null}` + "\n",
+		"types with no value":   "    - principal: client:writer\n      issuer: " + issuer + "\n      types:\n",
+		"null types, no issuer": "    - {principal: client:writer, types: ~}\n",
+		"types as a text":       `    - {principal: client:writer, issuer: ` + issuer + `, types: ''}` + "\n",
 	}
 	for name, entries := range refused {
 		if _, err := Parse([]byte(withAdmins(entries))); err == nil {

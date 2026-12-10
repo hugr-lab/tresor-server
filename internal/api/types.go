@@ -59,18 +59,27 @@ func rulesOf(r *http.Request) typeRules {
 }
 
 // verbs is what the caller may do with an entry of the namespace the request addresses. A secret: its grants, its
-// type's rule, and the caller's administration - of every secret, or of its type, on plain material only. A
-// described entry (a list, a descriptor: no params) shows the latter unless its row says otherwise; a write decides
-// on the entry as stored (storedVerbs). A variable: its grants and the administrators of every secret.
+// type's rule, and the caller's administration - of every secret, or of its type: a secret of plain material that
+// no one granted (scopedOwn). A described entry (a list, a descriptor: no params) shows the latter unless its row
+// says otherwise; a write decides on the entry as stored (storedVerbs). A variable: its grants and the
+// administrators of every secret.
 func (s *Server) verbs(r *http.Request, c *auth.Caller, sec *state.Secret) []string {
 	if _, kind := s.of(r); kind != "secret" {
 		return s.policy.Verbs(c, sec)
 	}
 	verbs := s.policy.SecretVerbs(c, sec, rulesOf(r)[sec.Type])
-	if s.policy.Scoped(c, sec.Type) && !plain(sec) {
+	if s.policy.Scoped(c, sec.Type) && !scopedOwn(sec) {
 		verbs = withoutScoped(verbs)
 	}
 	return verbs
+}
+
+// scopedOwn: a secret an administrator of its type manages - plain material, and no grant of its own. A grant is an
+// administrator's of every secret (one of a type grants nothing): the secret it names, and whom it reads for, are
+// theirs - a replace by a type's administrator would hand those readers material, a scope and an endpoint of its
+// choosing. Its readers come from the type's rule, which administrators of every secret set for the type.
+func scopedOwn(sec *state.Secret) bool {
+	return len(sec.Grants) == 0 && plain(sec)
 }
 
 // storedVerbs is verbs for a write's decision, on the entry as stored. A store hands a write an entry whose params

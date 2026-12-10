@@ -81,6 +81,13 @@ What such an administrator may do:
 - **It manages only plain secrets.** A secret of its type that is not plain is none of its business. Nor is a
   secret whose params do not open: a store hands a write such an entry without params. What the scoped
   administrator writes itself always opens, with `{}` at least.
+- **It manages only secrets nobody granted.** A grant is an act of an administrator of every secret, because a
+  type's administrator grants nothing. So a secret with a grant of its own, whoever wrote it, belongs to the
+  administrators of every secret (found in review).
+  - Without this rule, a replace would hand that grant's readers material, a scope and an endpoint chosen by the
+    type's administrator.
+  - The readers of an ungranted secret come only from its type's rule, which those administrators set for the
+    type.
   - A list or a descriptor opens no params, so the verbs it shows may overstate (tresor specs/057). The write
     then decides.
 - **A replace stays within its types.** A `PUT` over a secret of another type is refused, and so is one that would
@@ -104,7 +111,8 @@ What such an administrator may do:
   and `/admin/v1/secrets…`. Every replica therefore honours a change at once. A store that fails here fails the
   request (`503`): no decision is made without the rules.
 - **Through a server.** Under a delegation grant the actor's `use` comes from its grants and from the rules that
-  name its principals (tresor specs/057).
+  name its principals (tresor specs/057). This holds at the grant's exchange too: there the service mints, and
+  keeps the claims for, the generated values of every secret the actor may use (found in review).
 - **Who sets rules.** Administrators of every secret, calling directly:
   - `GET /admin/v1/types` lists the rules;
   - `PUT /admin/v1/types/{type}/grants/{id}` takes `{principal, verbs: ["use"]}`;
@@ -139,7 +147,14 @@ It also adds `permissions.create: {"types": [...]}`. The conformance tests are `
   another team's vault path, and a rule or a grant would let its readers fetch that path. So a type's
   administrator writes material as written. Per-entry reference prefixes are a possible follow-up.
 - **No `grant`.** A type's administrator cannot widen who reads what it writes. Only a rule or a grant does that,
-  and only administrators set those.
+  and only administrators set those. It cannot reach readers that an administrator chose for one secret either: a
+  granted secret is not its to replace or drop.
+- **A rule and a type's administrator together.** Every secret of the type, whoever writes it, reaches the rule's
+  readers. DuckDB picks a secret by its scope, so a type's administrator can steer what those readers' queries
+  use. Give a type to an administrator, with a rule on it, only for secrets that are that administrator's own
+  records, such as a service's users. Do not do it for credentials that people's queries pick by scope.
+- **A null `types` is refused.** `types:`, `types: ~` or `null` would otherwise read as "no types", which means
+  every secret. Both the file's decoder and the environment's refuse it (found in review).
 - **Fail closed.** If the store fails to read the rules, the request fails. A rule whose row does not verify is
   left out of the list, as a secret's is, so it grants nothing.
 - **Names are not reserved.** A type's administrator may take a free name with a secret of its type before an
@@ -153,8 +168,10 @@ It also adds `permissions.create: {"types": [...]}`. The conformance tests are `
 - `internal/config`:
   - the entry forms and the JSON the console shows;
   - each refusal: no issuer, an unknown issuer, no types, upper case, whitespace, empty, an own type, a type
-    twice, a bad principal, an unknown key, a principal listed twice for one issuer, a list;
-  - the environment form.
+    twice, a bad principal, an unknown key, a principal listed twice for one issuer, a list, a null `types`
+    (with an issuer or without), `types` as a text;
+  - the environment form, and from it the refusals of an unknown key, a null `types`, `types` as a text, a key in
+    capitals, a type that is not a text.
 - `internal/policy`:
   - verbs by type and by issuer;
   - variables untouched;
@@ -168,10 +185,13 @@ It also adds `permissions.create: {"types": [...]}`. The conformance tests are `
     replace with a reference.
   - **What it may not do.** It holds no `grant` and no `use`. A replace is refused when it would leave its types.
     An administrator's secret of another type stays out of its reach. A secret of its type that is not plain,
-    or whose params do not open, is neither managed nor dropped. A bare secret it wrote stays its own.
+    or whose params do not open, is neither managed nor dropped. A bare secret it wrote stays its own. A secret
+    of its type that an administrator granted, or one of its own once granted, is not its to replace, drop or
+    annotate.
   - **Through servers.** It works through a server that passes the verbs on and is refused through one that
     does not.
-  - **Rules.** A rule gives `use` on existing and new secrets and under a delegation grant. It is listed, shown in
+  - **Rules.** A rule gives `use` on existing and new secrets and under a delegation grant, at the grant's
+    exchange too: its claims are kept and its tokens minted. It is listed, shown in
     the overview, and refused in each wrong form or for a caller who is not an administrator. Revoking it ends
     `use` at once.
   - **Store failure.** A store that fails the rules gives `503`.
