@@ -1,6 +1,6 @@
 # Spec 043: under a delegation grant, `use` is the user's own
 
-- **Status**: accepted (the owner, 2026-12-10); tresor#115 merged (4175293)
+- **Status**: implemented (#130; released in 0.10.1)
 - **Date**: 2026-12-10
 - **Author**: tresor-server
 - **Asked by**: tresor specs/059 (hugr-lab/tresor#115), which changes protocol.md's *Delegation*. The owner chose
@@ -76,6 +76,8 @@ was meant to serve the user's own secrets, so the user's secret was reachable fr
   scope without the roles mapper) leaves the user `subject:` alone, which no grant names.
 - **An upgrade changes behaviour.** A platform that granted the node and relied on it under a grant now gets `404`
   there. It grants the users (or a rule names their roles) instead. "Upgrading to" for the release says so.
+- **A fix, released as a patch** (the owner, 2026-12-10): passing the server's own grants to its users was wrong,
+  so 0.10.1, not 0.11.0.
 
 ## Testing
 
