@@ -247,6 +247,32 @@ Nothing else: no migration of the Kubernetes store, no CRD changed, no setting r
   examples give the secret's scope as mssql matches it, the backups' path prefix (`az://backups/sales/`). The
   recipes' defaults are v0.9.1.
 
+### Upgrading to 0.10.0 (specs 040, 042)
+
+- **Kubernetes store: apply the CRDs first.** This version brings `TresorSecretType`, which holds the use-by-type
+  rules. Apply the new chart's `crds/` before the image (step 3 above), or the service does not start, naming the
+  CRD. The chart's Role takes the new resource with the upgrade.
+- **SQL stores: a migration.** `0008_secret_types` adds two tables, `secret_types` and `secret_type_grants`, at
+  the first start. Back up first: an older binary refuses the database afterwards, so going back means a restore.
+- **New, all optional:**
+  - **Administrators of some types** ([Configuration](../configuration.md#administrators-of-some-types)). An entry
+    of `policy.admins` may be a mapping `{principal, issuer, types}`:
+    - such an administrator creates, replaces, annotates and drops secrets of its types;
+    - it writes plain material only and grants nothing;
+    - `whoami` gives it `permissions.create: {"types": [...]}` (tresor specs/057).
+    A mapping without `types` is an administrator of every secret, from that issuer only. Lists of texts work as
+    before.
+  - **Use-by-type rules** ([Configuration](../configuration.md#use-by-type)). Administrators of every secret set
+    them through `/admin/v1/types` or the console's Access screen (`type:<name>`):
+    - a rule gives `use` on every secret of a type, existing ones included;
+    - every replica reads the rules on each request;
+    - the `/admin/v1/types` routes are served with the console turned off too.
+  - **A statement's correlation id** ([Observability](../observability.md)). A client may send
+    `X-Correlation-Id`, and the audit and the request log keep it as `correlation_id` (tresor specs/055).
+- **Nothing else changes.** Admins listed as texts, grants and actors work as before. tresor's conformance suite
+  now runs at tresor `0c8fe89` (its main after specs/057), with `scoped_admin.test` and `scoped_admin_limits.test`
+  on every store. The recipes' defaults are v0.10.0.
+
 ## Check
 
 - Every replica ready, on the new version: the console's Service screen names it.

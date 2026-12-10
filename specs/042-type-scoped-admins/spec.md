@@ -1,6 +1,6 @@
 # Spec 042: administrators of some secret types, and use by type
 
-- **Status**: accepted
+- **Status**: implemented (#128; released in 0.10.0)
 - **Date**: 2026-12-10
 - **Author**: tresor-server
 

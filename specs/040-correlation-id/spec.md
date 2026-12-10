@@ -1,6 +1,6 @@
 # Spec 040: a statement's correlation id (X-Correlation-Id) in the audit and the log
 
-- **Status**: accepted
+- **Status**: implemented (#127; released in 0.10.0)
 - **Date**: 2026-12-09
 - **Author**: tresor-server
 
