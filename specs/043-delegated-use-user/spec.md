@@ -1,6 +1,6 @@
 # Spec 043: under a delegation grant, `use` is the user's own
 
-- **Status**: accepted (the owner, 2026-12-10); merges after tresor#115
+- **Status**: accepted (the owner, 2026-12-10); tresor#115 merged (4175293)
 - **Date**: 2026-12-10
 - **Author**: tresor-server
 - **Asked by**: tresor specs/059 (hugr-lab/tresor#115), which changes protocol.md's *Delegation*. The owner chose
@@ -42,7 +42,7 @@ was meant to serve the user's own secrets, so the user's secret was reachable fr
     principals; still only when the actor rule lists `use`).
 - **The audit**: `roles` are the principals that decided, the user's under a grant too. `principal` is the user,
   and `actor` the server, as before.
-- **The refusal under a grant** (protocol.md *Actors*, tresor specs/059 in review). A verb the actor rule does not
+- **The refusal under a grant** (protocol.md *Actors*, tresor specs/059). A verb the actor rule does not
   list is `403 actor_not_allowed`. A verb it lists that the user does not hold is `403 no_verb`, as without a
   grant. Examples: an administrator's read through a server that passes `use`, or a create by someone who is no
   administrator through a server that passes `create`. Before, every refusal under a grant was `actor_not_allowed`.
@@ -54,8 +54,8 @@ was meant to serve the user's own secrets, so the user's secret was reachable fr
   - a grant's binding to its actor;
   - its lifetime (1 hour by default, 8 at most);
   - the mint's rate bucket, which stays the server's, shared by the users it acts for.
-- **The protocol**: tresor specs/059 changes protocol.md first. The version stays 1. tresor's conformance suite
-  does not exercise delegation, so the pin need not move with this change.
+- **The protocol**: tresor specs/059 (#115, merged as 4175293) changes protocol.md first. The version stays 1.
+  The conformance pin moves to 4175293. Its suite is the same as at 0c8fe89 and does not exercise delegation.
 
 ## Enforcement & security
 
