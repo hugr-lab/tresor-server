@@ -58,7 +58,7 @@ CREATE PERSISTENT SECRET lake_api IN corp (TYPE http, SCOPE 'https://lake.corp.e
 - **The provider** served is the stored one - the consumer's.
 - **Made once per read**: the same generator twice in a secret is one token.
 - **Under a grant, the claims its secrets name**: a grant keeps, from its user's token, only the claims named by
-  the secrets its server may use at the exchange. A secret granted later that names another claim is refused
+  the secrets its user may use through its server at the exchange (spec 043). A secret granted later that names another claim is refused
   under that grant until a new session.
 
 ## Claims inside strings

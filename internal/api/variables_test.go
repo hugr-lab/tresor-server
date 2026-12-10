@@ -190,6 +190,10 @@ func TestVariablesPermissions(t *testing.T) {
 	if r := f.do("GET", "/v1/variables/nodes_only", node, "", "Delegation", g); r.status != 404 {
 		t.Fatalf("the node's own through a server: %d %s", r.status, r.body)
 	}
+	if l := f.do("GET", "/v1/variables", node, "", "Delegation", g); l.status != 200 ||
+		!strings.Contains(string(l.body), `"name":"v"`) || strings.Contains(string(l.body), "nodes_only") {
+		t.Fatalf("the listing through a server: %d %s", l.status, l.body)
+	}
 	if r := f.do("DELETE", "/v1/variables/v", node, "", "Delegation", g); r.status != 403 {
 		t.Fatalf("a delete through a server for a user: %d %s", r.status, r.body)
 	}

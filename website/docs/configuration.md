@@ -94,7 +94,9 @@ two rules gets the first rule's verbs, in the order listed. A grant stops workin
 longer carries the role; revoking by actor is per client.
 
 **What `use` passes on** (spec 043, tresor specs/059). Under a delegation grant `use` is the user's own: their
-grants and the use-by-type rules that name them, as with their own login. Nothing granted to the server passes to
+grants and the use-by-type rules that name them, as with their own login. Their roles and groups are those of the
+token exchanged for the grant: a role taken from the user at the identity provider counts until the grant ends. To
+cut a user off at once, revoke their grants: `DELETE /v1/delegations?subject=subject:…`. Nothing granted to the server passes to
 its users. An actor rule's `use` lets the server pass that on, and without it nothing is used through the server. A grant
 lets its server use, until it ends, what its user may use. Name only servers you trust with that. A grant lives
 8 hours at most (1 by default), and a node revokes it when the session ends. Under a grant, a verb the actor

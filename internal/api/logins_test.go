@@ -168,6 +168,11 @@ func TestServiceLoginPerUser(t *testing.T) {
 	if s, _ := session(node, "Delegation", g); s != "sess-alice" {
 		t.Fatalf("under alice's grant, alice's: %q", s)
 	}
+	// her login granted to the node only: none for her through it (spec 043)
+	f.do("DELETE", "/v1/secrets/crm-alice/grants/a", f.admin, "")
+	if r := f.do("GET", "/v1/secrets/data", node, "", "Delegation", g); r.status != 403 || r.problemType(t) != "mint_refused" {
+		t.Fatalf("a login the node may use, not alice: %d %s", r.status, r.body)
+	}
 	if _, status := session(node); status != 403 {
 		t.Fatalf("the node as itself has no login: %d", status)
 	}

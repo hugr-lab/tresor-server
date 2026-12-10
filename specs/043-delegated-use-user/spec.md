@@ -63,6 +63,12 @@ was meant to serve the user's own secrets, so the user's secret was reachable fr
   token at the exchange anyway, so the old rule ("nothing beyond the server's") limited only an honest server. The
   actor rule is the gate: name only servers trusted with that. A grant lives 1 hour by default and 8 at most, and a
   node revokes it when the session ends.
+- **The user's roles are the exchange's.** The grant keeps the principals of the token exchanged for it (protocol:
+  "a new exchange picks up changed roles"). A role taken from the user, or an account disabled, at the identity
+  provider still counts through a live grant, now for `use` too (before this change only for an administrator's
+  management). Revoke the user's grants to cut them off at once (`DELETE /v1/delegations?subject=…`).
+  configuration.md says so. Capping a grant at the user's token would end every session within minutes, and the
+  protocol lets a grant outlive the token.
 - **No fallback to the server.** A user whose roles hold nothing gets nothing through the server: a person
   with no roles in the exchanged token, or a role given only to the server. On a duckdb-acl node, tresor reads as the
   node outside acl's user context (tresor specs/056), with no grant.
@@ -87,6 +93,11 @@ was meant to serve the user's own secrets, so the user's secret was reachable fr
     administrator).
   - A minted secret granted to the user's role only: minted at the exchange (one IdP exchange), and renewed on
     another replica six minutes later (`TestGrantsAcrossReplicas`).
+  - `TestExchangeMintsWhatTheUserMayUse`: nothing is minted at the exchange for a secret granted to the node only,
+    or through a server whose actor rule has no `use` (`client:manager-node`, update only).
+  - A per-user login granted to the node only gives the user none through it (`403 mint_refused`). A key's
+    secret granted to the node is `404` at `/mint` through a grant of a user with no roles. The variables'
+    listing under a grant is the user's.
   - `TestActorByRole`, the variables, a mint's rate bucket (two users of one server, each by their own grant), the
     audit's `roles`, the use-by-type rules at a read and at the exchange (a rule naming the node mints nothing for
     its users).

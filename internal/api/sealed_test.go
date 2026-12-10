@@ -84,8 +84,7 @@ func TestSealedMintedToken(t *testing.T) {
 	f := newFixture(t, "")
 	node := f.idp.Service(t, "duckdb-secrets", "node", "nodes")
 	f.do("PUT", "/v1/secrets/echo", f.admin, mintedSecret)
-	f.do("PUT", "/v1/secrets/echo/grants/n", f.admin, `{"principal":"role:nodes","verbs":["use"]}`)
-	f.do("PUT", "/v1/secrets/echo/grants/a", f.admin, `{"principal":"role:analysts","verbs":["use"]}`) // alice's own, through the node (spec 043)
+	f.do("PUT", "/v1/secrets/echo/grants/a", f.admin, `{"principal":"role:analysts","verbs":["use"]}`) // alice's own (spec 043)
 	g, r := f.grantFor(node, f.alice)
 	if g == "" {
 		t.Fatalf("exchange: %d %s", r.status, r.body)

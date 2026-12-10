@@ -72,6 +72,7 @@ policy:
     - {principal: client:node, verbs: [use]}
     - {principal: client:admin-node, verbs: [use, create, update, delete, annotate, grant]}
     - {principal: client:other-node, verbs: [use]}
+    - {principal: client:manager-node, verbs: [update]}
     - {principal: client:pinned, issuer: https://elsewhere.example, verbs: [use]}
     - {principal: role:query_node, issuer: ` + idp.URL + `, verbs: [use]}
 `))

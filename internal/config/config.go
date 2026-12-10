@@ -1003,10 +1003,10 @@ func adminHook(_, to reflect.Type, data any) (any, error) {
 	return a, nil
 }
 
-// ActorRule lets a service (a client: principal) act for users with the verbs listed: `use` (its own grants),
-// and the management verbs and `create` it may pass on for admins. Issuer, when set, pins the actor to the
-// issuer its token must come from: a client: name is not issuer-qualified, and a same-named client of another
-// configured issuer must not pass for it.
+// ActorRule lets a service (a client: principal) act for users with the verbs listed: `use` (it passes the user's
+// own on, spec 043), and the management verbs and `create` it may pass on for admins. Issuer, when set, pins the
+// actor to the issuer its token must come from: a client: name is not issuer-qualified, and a same-named client of
+// another configured issuer must not pass for it.
 type ActorRule struct {
 	Principal string   `yaml:"principal"`
 	Issuer    string   `yaml:"issuer"`

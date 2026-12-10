@@ -523,7 +523,7 @@ func (s *Server) mintedForGrant(r *http.Request, gr *grant, key, audience, scope
 		case !gr.keepsSubject:
 			return nil, refusedMint("this grant carries no minted tokens: a new session mints them")
 		default:
-			// nothing minted yet (an outage at the exchange, or a secret granted to the server since): from
+			// nothing minted yet (an outage at the exchange, or a secret granted to the user since): from
 			// the subject token, while it lives
 			subject, err := s.store.Delegations().SubjectToken(ctx, gr.idHash, s.now())
 			if errors.Is(err, state.ErrNotFound) {

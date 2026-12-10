@@ -121,6 +121,10 @@ func TestMintedUnderGrant(t *testing.T) {
 	if c := claimsOf(t, bearer); c["sub"] != "alice-id" || c["aud"] != "echo-api" {
 		t.Fatalf("the grant's user's token, never the node's: %v", c)
 	}
+	// carol, with no roles: nothing through the node, though the node itself holds use (spec 043)
+	if cg, _ := f.grantFor(node, f.carol); f.do("GET", "/v1/secrets/echo", node, "", "Delegation", cg).status != 404 {
+		t.Fatal("carol through the node")
+	}
 	// the node itself holds use too, and reads it as itself: its own token
 	own, _, _ := f.mintedMaterial(node)
 	if c := claimsOf(t, own); c["sub"] != "sa-node" {
@@ -166,6 +170,30 @@ func TestMintedUnderGrant(t *testing.T) {
 	}
 	if strings.Contains(f.logs.String(), bearer) {
 		t.Fatal("a minted token reached the log")
+	}
+}
+
+// the grant's exchange mints what its user may use through the server (spec 043): not what only the node was
+// granted, and nothing through a server whose actor rule does not list use
+func TestExchangeMintsWhatTheUserMayUse(t *testing.T) {
+	f := newFixture(t, "")
+	node := f.idp.Service(t, "duckdb-secrets", "node", "nodes")
+	manager := f.idp.Service(t, "duckdb-secrets", "manager-node")
+	f.do("PUT", "/v1/secrets/echo", f.admin, mintedSecret)
+	f.do("PUT", "/v1/secrets/echo/grants/n", f.admin, `{"principal":"role:nodes","verbs":["use"]}`)
+	if g, r := f.grantFor(node, f.alice); g == "" || f.idp.Exchanges != 0 {
+		t.Fatalf("granted to the node only: %d %s, %d exchanges", r.status, r.body, f.idp.Exchanges)
+	} else if r := f.do("GET", "/v1/secrets/echo", node, "", "Delegation", g); r.status != 404 {
+		t.Fatalf("the node's through alice's grant: %d %s", r.status, r.body)
+	}
+	f.do("PUT", "/v1/secrets/echo/grants/a", f.admin, `{"principal":"role:analysts","verbs":["use"]}`)
+	if g, r := f.grantFor(manager, f.alice); g == "" || f.idp.Exchanges != 0 {
+		t.Fatalf("a server whose rule has no use: %d %s, %d exchanges", r.status, r.body, f.idp.Exchanges)
+	} else if r := f.do("GET", "/v1/secrets/echo", manager, "", "Delegation", g); r.status != 404 {
+		t.Fatalf("alice's through a server that passes no use: %d %s", r.status, r.body)
+	}
+	if g, r := f.grantFor(node, f.alice); g == "" || f.idp.Exchanges != 1 {
+		t.Fatalf("alice's own: %d %s, %d exchanges", r.status, r.body, f.idp.Exchanges)
 	}
 }
 

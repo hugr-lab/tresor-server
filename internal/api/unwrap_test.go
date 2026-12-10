@@ -734,6 +734,12 @@ func TestMintRateLimit(t *testing.T) {
 	if e == nil || e.Actor != "client:node" || e.Principal != "subject:"+f.idp.URL+"|alice-id" {
 		t.Fatalf("the grant's mint event: %+v", e)
 	}
+	// the key's secret granted to the node: nothing for a user with no roles through it (spec 043)
+	f.do("PUT", "/v1/secrets/restore/grants/n", f.admin, `{"principal":"role:nodes","verbs":["use"]}`)
+	g3, _ := f.grantFor(node, f.carol)
+	if r := f.do("POST", "/v1/secrets/restore/mint", node, mintBodyOf("unwrap", v.input(t), ""), "Delegation", g3); r.status != 404 {
+		t.Fatalf("the node's key through carol's grant: %d %s", r.status, r.brief())
+	}
 	// revoked: the user's use gone, the next mint through the node refused
 	f.do("DELETE", "/v1/secrets/restore/grants/a", f.admin, "")
 	if r := f.do("POST", "/v1/secrets/restore/mint", node, mintBodyOf("unwrap", v.input(t), ""), "Delegation", g); r.status != 404 && r.status != 403 {
