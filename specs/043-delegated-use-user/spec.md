@@ -1,6 +1,6 @@
 # Spec 043: under a delegation grant, `use` is the user's own
 
-- **Status**: draft
+- **Status**: accepted (the owner, 2026-12-10); merges after tresor#115
 - **Date**: 2026-12-10
 - **Author**: tresor-server
 - **Asked by**: tresor specs/059 (hugr-lab/tresor#115), which changes protocol.md's *Delegation*. The owner chose
