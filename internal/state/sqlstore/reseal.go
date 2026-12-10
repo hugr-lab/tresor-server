@@ -39,7 +39,7 @@ func (s *Store) Reseal(ctx context.Context) (moved, skipped int, err error) {
 		}
 		return err == nil, err
 	}
-	for _, st := range []*Store{s, s.vars} {
+	for _, st := range s.namespaces() {
 		rows, err := st.query(ctx, "")
 		if err != nil {
 			return moved, skipped, err
@@ -152,6 +152,7 @@ func (s *Store) DataKeysInUse(ctx context.Context) (map[string]bool, error) {
 		return nil, err
 	}
 	rows, err := s.db.QueryContext(ctx, s.q(`SELECT data_key_id FROM secrets UNION SELECT data_key_id FROM variables
+		UNION SELECT data_key_id FROM secret_types
 		UNION SELECT subject_key_id FROM delegations UNION SELECT data_key_id FROM delegation_tokens`))
 	if err != nil {
 		return nil, err
@@ -179,7 +180,8 @@ func (s *Store) RowsBehind(ctx context.Context, active string) (int, error) {
 	var n int
 	err := s.db.QueryRowContext(ctx, s.q(`SELECT
 		(SELECT COUNT(*) FROM secrets WHERE data_key_id <> ?) + (SELECT COUNT(*) FROM variables WHERE data_key_id <> ?) +
+		(SELECT COUNT(*) FROM secret_types WHERE data_key_id <> ?) +
 		(SELECT COUNT(*) FROM delegations WHERE subject_key_id <> ? AND subject_key_id <> '')`),
-		active, active, active).Scan(&n)
+		active, active, active, active).Scan(&n)
 	return n, err
 }

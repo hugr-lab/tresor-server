@@ -32,13 +32,14 @@ type kind struct {
 
 var (
 	kindSecret  = kind{"TresorSecret", "tresorsecrets"}
-	kindVar     = kind{"TresorVariable", "tresorvariables"} // spec 004
+	kindVar     = kind{"TresorVariable", "tresorvariables"}     // spec 004
+	kindType    = kind{"TresorSecretType", "tresorsecrettypes"} // spec 042
 	kindGrant   = kind{"TresorGrant", "tresorgrants"}
 	kindToken   = kind{"TresorMintedToken", "tresormintedtokens"}
 	kindActor   = kind{"TresorActor", "tresoractors"}
 	kindDataKey = kind{"TresorDataKey", "tresordatakeys"}
 	kindKeyring = kind{"TresorKeyring", "tresorkeyrings"}
-	allKinds    = []kind{kindSecret, kindVar, kindGrant, kindToken, kindActor, kindDataKey, kindKeyring}
+	allKinds    = []kind{kindSecret, kindVar, kindType, kindGrant, kindToken, kindActor, kindDataKey, kindKeyring}
 	labelPrefix = Group + "/"
 	labelActor  = labelPrefix + "actor-owner"
 	labelClient = labelPrefix + "actor-client"
@@ -203,6 +204,7 @@ func hashName(prefix string, parts ...[]byte) string {
 
 func secretName(name string) string   { return hashName("s-", []byte(name)) }
 func variableName(name string) string { return hashName("v-", []byte(name)) }
+func typeName(name string) string     { return hashName("t-", []byte(name)) }
 func grantName(idHash []byte) string  { return hashName("g-", idHash) }
 func actorName(owner string) string   { return hashName("a-", []byte(owner)) }
 func tokenName(idHash []byte, key string) string {

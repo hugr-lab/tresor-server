@@ -124,6 +124,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/delegations", s.authed(s.exchange))
 	mux.HandleFunc("DELETE /v1/delegations/{id}", s.authed(s.revokeGrant))
 	mux.HandleFunc("DELETE /v1/delegations", s.authed(s.revokeGrants))
+	s.typeRoutes(mux) // spec 042: the use-by-type rules - administrators', with the console or without
 	if s.console != nil {
 		s.consoleRoutes(mux)
 	}
@@ -302,6 +303,13 @@ func (s *Server) authed(next http.HandlerFunc) http.HandlerFunc {
 			*holder = auth.Caller{Subject: subject}
 		}
 		o.caller = caller
+		if decidesOnSecrets(r) { // spec 042: the use-by-type rules, as they are now
+			var err error
+			if r, err = s.withRules(r); err != nil {
+				s.unavailable(w, "read", "", err)
+				return
+			}
+		}
 		next(w, r.WithContext(context.WithValue(r.Context(), callerKey{}, caller)))
 	}
 }
@@ -360,7 +368,7 @@ func (s *Server) visible(w http.ResponseWriter, r *http.Request, c *auth.Caller,
 		return nil, nil, false
 	}
 	if err == nil {
-		verbs := s.policy.Verbs(c, sec)
+		verbs := s.verbs(r, c, sec)
 		if len(verbs) > 0 {
 			return sec, verbs, true
 		}
@@ -441,8 +449,12 @@ var capabilities = map[string]bool{"write": true, "annotate": true, "dynamic": t
 
 func (s *Server) whoami(w http.ResponseWriter, r *http.Request) {
 	c := callerOf(r)
-	// only admins create (specs/009) - through a server only if its actor policy lists create
-	create := s.policy.MayCreate(c)
+	// only admins create (specs/009) - through a server only if its actor policy lists create; an administrator of
+	// some types, secrets of its types (spec 042, tresor specs/057)
+	var create any = s.policy.MayCreate(c)
+	if types := s.policy.CreateTypes(c); create == false && len(types) > 0 {
+		create = map[string]any{"types": types}
+	}
 	roles := []string{}
 	for _, p := range c.Principals {
 		if !strings.HasPrefix(p, "subject:") {
@@ -511,7 +523,7 @@ func (s *Server) listSecrets(w http.ResponseWriter, r *http.Request) {
 		if neverServed(sec) {
 			continue // a service login (spec 023), a key record (spec 039): the console opens them by name
 		}
-		if verbs := s.policy.Verbs(c, sec); len(verbs) > 0 {
+		if verbs := s.verbs(r, c, sec); len(verbs) > 0 {
 			out = append(out, descriptor(sec, verbs))
 		}
 	}
@@ -548,7 +560,7 @@ func (s *Server) getSecret(w http.ResponseWriter, r *http.Request) {
 		problem(w, http.StatusNotFound, "not_found", fmt.Sprintf("no secret %q", sec.Name))
 		return
 	}
-	if verbs = s.policy.Verbs(c, full); !slices.Contains(verbs, "use") {
+	if verbs = s.verbs(r, c, full); !slices.Contains(verbs, "use") {
 		s.refuse(w, c, "use")
 		return
 	}
@@ -754,6 +766,16 @@ func (s *Server) putSecret(w http.ResponseWriter, r *http.Request) {
 		problem(w, http.StatusUnprocessableEntity, "invalid_secret", err.Error())
 		return
 	}
+	// an administrator of the type alone (spec 042): plain material only, refused before any of its syntax is read
+	if s.policy.Scoped(c, body.Type) {
+		if !plain(&state.Secret{Type: body.Type, Provider: body.Provider, Params: body.Params}) {
+			problem(w, http.StatusForbidden, "no_verb", errScopedPlain)
+			return
+		}
+		if body.Params == nil {
+			body.Params = map[string]json.RawMessage{} // what it wrote opens as {}: never mistaken for sealed
+		}
+	}
 	if body.Provider == tokenExchangeProvider {
 		if err := s.validMinted(body.Type, body.Params); err != nil {
 			problem(w, http.StatusUnprocessableEntity, "invalid_secret", err.Error())
@@ -833,7 +855,7 @@ func (s *Server) upsert(w http.ResponseWriter, r *http.Request, name string, cre
 	saved, err := ns.Update(r.Context(), name, func(current *state.Secret) (*state.Secret, error) {
 		refused, isNew = nil, false // fn may run again, on a fresher secret (state.Store)
 		if current == nil {
-			if !s.policy.MayCreate(c) {
+			if !s.mayCreate(r, c, created().Type) {
 				kind := "no_verb"
 				if c.Actor != "" {
 					kind = "actor_not_allowed"
@@ -847,8 +869,10 @@ func (s *Server) upsert(w http.ResponseWriter, r *http.Request, name string, cre
 			isNew = true
 			return created(), nil
 		}
-		verbs := s.policy.Verbs(c, current)
-		if len(verbs) == 0 || (!slices.Contains(verbs, "update") && !s.policy.MayCreate(c)) {
+		verbs := s.storedVerbs(r, c, current)
+		next := *current
+		change(&next)
+		if len(verbs) == 0 || (!slices.Contains(verbs, "update") && !s.mayCreate(r, c, next.Type)) {
 			// invisible, or not ours to create: the same answer as for a missing name the caller may not
 			// create - neither tells that the name exists
 			kind := "no_verb"
@@ -873,8 +897,11 @@ func (s *Server) upsert(w http.ResponseWriter, r *http.Request, name string, cre
 			refused = &refusal{http.StatusForbidden, kind, "the caller's roles do not hold update"}
 			return nil, errors.New("refused")
 		}
-		next := *current
-		change(&next)
+		if _, kind := s.of(r); kind == "secret" && s.policy.Scoped(c, current.Type) && !s.policy.Scoped(c, next.Type) {
+			// an administrator of some types (spec 042): a replace stays within them
+			refused = &refusal{http.StatusForbidden, "no_verb", errScopedType}
+			return nil, errors.New("refused")
+		}
 		if ownType(current) != ownType(&next) { // tresor specs/050: a granted secret never becomes a key, nor a key servable
 			refused = &refusal{http.StatusUnprocessableEntity, "invalid_secret",
 				"a replace does not change a secret's type into or out of the service's own (tresor_service_login, tresor_unwrap_key)"}
@@ -900,7 +927,7 @@ func (s *Server) upsert(w http.ResponseWriter, r *http.Request, name string, cre
 			status = http.StatusCreated
 			o.event.Detail = "created"
 		}
-		writeJSON(w, status, s.describe(r, saved, s.policy.Verbs(c, saved)))
+		writeJSON(w, status, s.describe(r, saved, s.verbs(r, c, saved)))
 	}
 }
 
@@ -924,7 +951,7 @@ func (s *Server) mutate(w http.ResponseWriter, r *http.Request, verb string,
 			missing = true
 			return nil, state.ErrNotFound
 		}
-		verbs := s.policy.Verbs(c, current)
+		verbs := s.storedVerbs(r, c, current)
 		if len(verbs) == 0 {
 			missing = true
 			return nil, state.ErrNotFound
@@ -991,7 +1018,7 @@ func (s *Server) patchSecret(w http.ResponseWriter, r *http.Request) {
 	})
 	if ok {
 		observed(r).event.Version = saved.Version
-		writeJSON(w, http.StatusOK, s.describe(r, saved, s.policy.Verbs(callerOf(r), saved)))
+		writeJSON(w, http.StatusOK, s.describe(r, saved, s.verbs(r, callerOf(r), saved)))
 	}
 }
 

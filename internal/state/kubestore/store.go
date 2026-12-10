@@ -54,9 +54,10 @@ type Store struct {
 	envelope *keys.Envelope
 	log      *slog.Logger
 
-	secrets  client[secretSpec] // this namespace's entries: TresorSecret, or TresorVariable (spec 004)
+	secrets  client[secretSpec] // this namespace's entries: TresorSecret, TresorVariable (spec 004) or TresorSecretType (spec 042)
 	space    entries
 	vars     *Store
+	types    *Store
 	grants   client[grantSpec]
 	tokens   client[tokenSpec]
 	actors   client[actorSpec]
@@ -112,8 +113,12 @@ func Open(ctx context.Context, cfg *rest.Config, wrapper keys.KeyWrapper, opts O
 	v := *s
 	v.secrets = newClient[secretSpec](dyn, opts.Namespace, kindVar)
 	v.space = entries{kind: kindVar, name: variableName, aad: "tresor-server/variable/1"}
-	v.vars = &v
-	s.vars = &v
+	v.vars, v.types = &v, &v
+	t := *s
+	t.secrets = newClient[secretSpec](dyn, opts.Namespace, kindType)
+	t.space = entries{kind: kindType, name: typeName, aad: "tresor-server/type/1"}
+	t.vars, t.types = &t, &t
+	s.vars, s.types = &v, &t
 	return s, nil
 }
 
@@ -163,7 +168,8 @@ func checkSchema(ctx context.Context, cfg *rest.Config) error {
 // Envelope is the store's envelope: its Check is the KEK's readiness.
 func (s *Store) Envelope() *keys.Envelope { return s.envelope }
 
-// entries are what one store keeps (spec 004): the secrets, or the variables - their own kind, names and AAD.
+// entries are what one store keeps (spec 004): the secrets, the variables, or the use-by-type rules (spec 042) -
+// their own kind, names and AAD.
 type entries struct {
 	kind kind
 	name func(string) string
@@ -172,6 +178,12 @@ type entries struct {
 
 // Variables is the variables' namespace (spec 004).
 func (s *Store) Variables() state.Store { return s.vars }
+
+// Types is the use-by-type rules' namespace (spec 042).
+func (s *Store) Types() state.Store { return s.types }
+
+// namespaces are the stores of every namespace: the secrets', the variables', the types'.
+func (s *Store) namespaces() []*Store { return []*Store{s, s.vars, s.types} }
 
 // paramsAAD binds sealed params to their namespace, resource, name and version, as on the SQL stores.
 func (s *Store) paramsAAD(rowID, name string, version int64) []byte {

@@ -61,7 +61,8 @@ Kubernetes 1.30 or later.
   upgrades or deletes them. On another store, or without cluster rights, install with `--skip-crds`. An
   upgrade that changes them says so: apply the new chart's first -
   `helm pull oci://ghcr.io/hugr-lab/charts/tresor-server --version <version> --untar && kubectl apply --server-side -f tresor-server/crds/`. Variables (spec 004)
-  brought `TresorVariable`: an install from before needs it applied, or the service does not start.
+  brought `TresorVariable`, the use-by-type rules (spec 042) `TresorSecretType`: an install from before needs them
+  applied, or the service does not start.
 - **The admission policy** is cluster-scoped, so installing it needs cluster rights. It lets only the
   service's ServiceAccount write the resources. The garbage collector may delete minted tokens (the one
   kind with an owner); the namespace controller may delete only while the namespace is being deleted.

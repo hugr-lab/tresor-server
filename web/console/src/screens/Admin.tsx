@@ -5,26 +5,37 @@ import { Check, CheckCircle2, CircleAlert, Search, Users } from 'lucide-react'
 import { useApp, useLoad } from '../context'
 import { useLists } from '../lists'
 import { route, seg } from '../lib/api'
-import type { DataKeysInfo, Finding, Grant } from '../lib/types'
+import type { DataKeysInfo, Finding, Grant, TypeRule } from '../lib/types'
 import { idFor } from '../lib/grants'
+import { adminText, ruleType } from '../lib/policy'
 import { Empty, ErrorState, PageTitle, Skeleton, useToast } from '../components/ui'
 
 interface GrantsAnswer {
   principals: { principal: string; count: number }[]
-  entries?: { kind: 'secret' | 'variable'; name: string; grant_id: string; others: string[] }[]
+  entries?: { kind: 'secret' | 'variable' | 'type'; name: string; grant_id: string; others: string[] }[]
 }
 
-/** grants principal use of an entry: its existing grant's id, else tresor's - one grant, as from SQL */
+/** an entry's grants, or a type's rule's (spec 042) */
+async function grantsOf(api: import('../lib/api').Api, kind: string, name: string): Promise<Grant[]> {
+  if (kind === 'type') return (await api.get<TypeRule[]>('/admin/v1/types')).data.find((t) => t.type === name)?.grants ?? []
+  return (await api.get<Grant[]>(`/v1/${kind}s/${seg(name)}/grants`)).data
+}
+
+const grantPath = (kind: string, name: string, id: string) =>
+  kind === 'type' ? `/admin/v1/types/${seg(name)}/grants/${seg(id)}` : `/v1/${kind}s/${seg(name)}/grants/${seg(id)}`
+
+/** grants principal use of an entry, or of every secret of a type: its existing grant's id, else tresor's - one
+ * grant, as from SQL */
 async function grant(api: import('../lib/api').Api, kind: string, name: string, principal: string) {
-  const existing = (await api.get<Grant[]>(`/v1/${kind}s/${seg(name)}/grants`)).data
-  await api.call('PUT', `/v1/${kind}s/${seg(name)}/grants/${seg(idFor(existing, principal))}`, { principal, verbs: ['use'] })
+  const existing = await grantsOf(api, kind, name)
+  await api.call('PUT', grantPath(kind, name, idFor(existing, principal)), { principal, verbs: ['use'] })
 }
 
-/** every grant of principal on an entry: one made from SQL and one from elsewhere may both be there */
+/** every grant of principal on an entry or a type: one made from SQL and one from elsewhere may both be there */
 async function revoke(api: import('../lib/api').Api, kind: string, name: string, principal: string) {
-  const existing = (await api.get<Grant[]>(`/v1/${kind}s/${seg(name)}/grants`)).data
+  const existing = await grantsOf(api, kind, name)
   for (const g of existing.filter((x) => x.principal === principal)) {
-    await api.call('DELETE', `/v1/${kind}s/${seg(name)}/grants/${seg(g.id)}`)
+    await api.call('DELETE', grantPath(kind, name, g.id))
   }
 }
 
@@ -46,10 +57,14 @@ export function Access() {
     () => (all.data?.principals ?? []).filter((p) => p.principal.toLowerCase().includes(query.trim().toLowerCase())),
     [all.data, query],
   )
+  const types = [...new Set((lists.secrets.data ?? []).map((s) => s.type))].filter(ruleType).sort()
   const choices = [
     ...(lists.secrets.data ?? []).map((s) => `secret:${s.name}`),
     ...(lists.variables.data ?? []).map((v) => `variable:${v.name}`),
+    ...types.map((t) => `type:${t}`),
   ]
+  // a type need not have a secret yet: every one of it, existing and new (spec 042)
+  const grantable = (e: string) => choices.includes(e) || (e.startsWith('type:') && ruleType(e.slice('type:'.length)))
   const change = async (f: () => Promise<unknown>, done: string) => {
     setError(null)
     try {
@@ -68,7 +83,8 @@ export function Access() {
       <PageTitle title="Access">
         <span className="pb-1 text-muted">
           What each role and group may use. People get access through the roles and groups their identity provider gives them:
-          a grant names a <span className="font-mono">role:</span> or a <span className="font-mono">group:</span>, never a person.
+          a grant names a <span className="font-mono">role:</span> or a <span className="font-mono">group:</span>, never a person. A grant on a
+          {' '}<span className="font-mono">type:</span> gives use on every secret of that type, existing and new.
         </span>
       </PageTitle>
       {all.error != null && <ErrorState error={all.error} onRetry={all.reload} />}
@@ -113,17 +129,17 @@ export function Access() {
                 e.preventDefault()
                 const [kind, ...rest] = entry.split(':')
                 const name = rest.join(':')
-                if (!choices.includes(entry)) return
+                if (!grantable(entry)) return
                 change(() => grant(api, kind, name, principal), `${principal} may use ${name}`)
                   .then(() => setEntry(''))
               }}>
                 <label className="flex flex-1 items-center rounded-sm border border-line bg-surface px-3 py-1.5">
-                  <span className="sr-only">A secret or variable</span>
-                  <input list="entries" value={entry} onChange={(e) => setEntry(e.target.value)} placeholder="Grant a secret or variable…"
+                  <span className="sr-only">A secret, a variable or a type</span>
+                  <input list="entries" value={entry} onChange={(e) => setEntry(e.target.value)} placeholder="Grant a secret, a variable or type:…"
                     className="min-w-0 flex-1 border-0 bg-transparent font-mono text-[13px] text-ink outline-none" />
                   <datalist id="entries">{choices.map((c) => <option key={c} value={c} />)}</datalist>
                 </label>
-                <button type="submit" className="btn-primary" disabled={!choices.includes(entry)}>Grant use</button>
+                <button type="submit" className="btn-primary" disabled={!grantable(entry)}>Grant use</button>
               </form>
               {error != null && <ErrorState error={error} />}
               {one.error != null && <ErrorState error={one.error} onRetry={one.reload} />}
@@ -133,8 +149,14 @@ export function Access() {
                   <tbody>
                     {(one.data?.entries ?? []).map((e) => (
                       <tr key={`${e.kind}/${e.name}/${e.grant_id}`} className="border-t border-line">
-                        <td className="td pl-4"><Link to={`/${e.kind}s/${route(e.name)}`} className="font-mono text-[13px]">{e.name}</Link></td>
-                        <td className="td text-[13px] text-muted">{e.kind}</td>
+                        <td className="td pl-4">
+                          {e.kind === 'type' ? (
+                            <span className="font-mono text-[13px]" title="every secret of this type, existing and new">{e.name}</span>
+                          ) : (
+                            <Link to={`/${e.kind}s/${route(e.name)}`} className="font-mono text-[13px]">{e.name}</Link>
+                          )}
+                        </td>
+                        <td className="td text-[13px] text-muted">{e.kind === 'type' ? 'every secret of the type' : e.kind}</td>
                         <td className="td font-mono text-[12px] text-muted">{e.others.join(', ') || '—'}</td>
                         <td className="td text-right">
                           <button type="button" className="btn-ghost border border-line py-1 text-[13px]"
@@ -312,7 +334,7 @@ export function Service() {
           <span className="eyebrow">Capabilities and policy</span>
           <div className="flex flex-wrap gap-1.5">{s.capabilities.map((c) => <span key={c} className="chip bg-soft font-mono font-normal">{c}</span>)}</div>
           <dl className="m-0 grid grid-cols-[160px_minmax(0,1fr)] gap-x-4 gap-y-2 text-[13px]">
-            <dt className="text-muted">Administrators</dt><dd className="m-0 font-mono">{s.policy.admins.join(', ')}</dd>
+            <dt className="text-muted">Administrators</dt><dd className="m-0 min-w-0 break-all font-mono">{s.policy.admins.map(adminText).join('; ')}</dd>
             <dt className="text-muted">Actors</dt><dd className="m-0 min-w-0 break-all font-mono">{s.policy.actors.map((a) => `${a.principal}${a.issuer ? ` from ${a.issuer}` : ''} (${a.verbs.join(', ')})`).join('; ') || '—'}</dd>
             <dt className="text-muted">Audit</dt><dd className="m-0">{s.audit}</dd>
           </dl>

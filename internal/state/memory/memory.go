@@ -16,6 +16,7 @@ type Store struct {
 	secrets     map[string]*state.Secret
 	delegations *delegations
 	variables   *Store // spec 004: a second map
+	types       *Store // spec 042: a third
 }
 
 // New returns an empty store.
@@ -23,11 +24,15 @@ func New() *Store {
 	s := &Store{secrets: map[string]*state.Secret{}, delegations: &delegations{
 		grants: map[string]*state.Delegation{}, tokens: map[string]map[string]*state.MintedToken{}}}
 	s.variables = &Store{secrets: map[string]*state.Secret{}, delegations: s.delegations}
-	s.variables.variables = s.variables
+	s.variables.variables, s.variables.types = s.variables, s.variables
+	s.types = &Store{secrets: map[string]*state.Secret{}, delegations: s.delegations}
+	s.types.variables, s.types.types = s.types, s.types
 	return s
 }
 
 func (s *Store) Variables() state.Store { return s.variables }
+
+func (s *Store) Types() state.Store { return s.types }
 
 func (s *Store) List(context.Context) ([]*state.Secret, error) {
 	s.mu.Lock()

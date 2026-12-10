@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"os"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -43,7 +44,7 @@ func TestEnvOnly(t *testing.T) {
 	}
 	if cfg.Listen != "127.0.0.1:9443" || cfg.State.Kind != "memory" || len(cfg.Issuers) != 1 ||
 		cfg.Issuers[0].Audience != "duckdb-secrets" || cfg.Issuers[0].Algorithms == nil ||
-		!slices.Equal(cfg.Policy.Admins, []string{"role:secrets_admin", "client:etl"}) {
+		!reflect.DeepEqual(cfg.Policy.Admins, []Admin{{Principal: "role:secrets_admin"}, {Principal: "client:etl"}}) {
 		t.Fatalf("from the environment: %+v", cfg)
 	}
 	want := FromEnv{"TRESOR_ISSUERS", "TRESOR_LISTEN", "TRESOR_POLICY__ADMINS", "TRESOR_PUBLIC_URL", "TRESOR_STATE__KIND"}
@@ -67,7 +68,7 @@ func TestEnvOverFile(t *testing.T) {
 		t.Fatalf("a variable over TRESOR_CONFIG over the file: %s", cfg.Listen)
 	}
 	// a section in TRESOR_CONFIG is merged key by key; a list is replaced whole
-	if !slices.Equal(cfg.Policy.Admins, []string{"role:from_document"}) || len(cfg.Policy.Actors) != 0 {
+	if !reflect.DeepEqual(cfg.Policy.Admins, []Admin{{Principal: "role:from_document"}}) || len(cfg.Policy.Actors) != 0 {
 		t.Fatalf("policy: %+v", cfg.Policy)
 	}
 	if cfg.PublicURL != "http://127.0.0.1:8443" || cfg.Issuers[0].Issuer == "" || cfg.State.Kind != "memory" {
@@ -267,5 +268,29 @@ func TestEnvStateMAC(t *testing.T) {
 	os.Unsetenv("TRESOR_STATE__MAC")
 	if cfg, _, err = loadEnv(good); err != nil || !cfg.State.MACOn() {
 		t.Fatalf("unset: %v", err)
+	}
+}
+
+// spec 042: an administrator of some types from the environment - the list read as YAML, texts and mappings
+func TestEnvTypeScopedAdmins(t *testing.T) {
+	setenv(t,
+		"TRESOR_LISTEN=127.0.0.1:9443",
+		"TRESOR_PUBLIC_URL=http://127.0.0.1:9443",
+		"TRESOR_STATE__KIND=memory",
+		"TRESOR_ISSUERS=[{issuer: 'https://idp.example/realms/x', audience: duckdb-secrets}]",
+		"TRESOR_POLICY__ADMINS=[role:secrets_admin, {principal: client:writer, issuer: 'https://idp.example/realms/x', types: [user_hash]}]",
+	)
+	cfg, _, err := loadEnv("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []Admin{{Principal: "role:secrets_admin"},
+		{Principal: "client:writer", Issuer: "https://idp.example/realms/x", Types: []string{"user_hash"}}}
+	if !reflect.DeepEqual(cfg.Policy.Admins, want) {
+		t.Fatalf("from the environment: %+v", cfg.Policy.Admins)
+	}
+	t.Setenv("TRESOR_POLICY__ADMINS", "[{principal: client:writer, issuer: 'https://idp.example/realms/x', types: [x], extra: 1}]")
+	if _, _, err := loadEnv(""); err == nil {
+		t.Fatal("an unknown key from the environment: accepted")
 	}
 }

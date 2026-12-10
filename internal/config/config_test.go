@@ -1,7 +1,9 @@
 package config
 
 import (
+	"encoding/json"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -900,5 +902,59 @@ func TestMint(t *testing.T) {
 	t.Setenv("TRESOR_CONFIG", good)
 	if cfg, _, err := Load(""); err != nil || cfg.Mint.CacheTTLOr() != 30*time.Second {
 		t.Fatalf("from the environment: %v", err)
+	}
+}
+
+// spec 042: policy.admins takes an administrator of every secret (a text, or a mapping pinned to its issuer) or of
+// some types (a mapping with types)
+func TestTypeScopedAdmins(t *testing.T) {
+	const issuer = "http://127.0.0.1:18080/realms/tresor"
+	withAdmins := func(entries string) string {
+		return strings.Replace(good, "  admins: [role:secrets_admin]\n", "  admins:\n"+entries, 1)
+	}
+	cfg, err := Parse([]byte(withAdmins(`    - role:secrets_admin
+    - {principal: group:ops, issuer: ` + issuer + `}
+    - {principal: client:writer, issuer: ` + issuer + `/, types: [user_hash, http]}
+    - {principal: subject:` + issuer + `|alice, types: [s3]}
+`)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []Admin{{Principal: "role:secrets_admin"}, {Principal: "group:ops", Issuer: issuer},
+		{Principal: "client:writer", Issuer: issuer + "/", Types: []string{"user_hash", "http"}},
+		{Principal: "subject:" + issuer + "|alice", Types: []string{"s3"}}}
+	if !reflect.DeepEqual(cfg.Policy.Admins, want) {
+		t.Fatalf("the admins: %+v", cfg.Policy.Admins)
+	}
+	if cfg.Policy.Admins[0].Scoped() || cfg.Policy.Admins[1].Scoped() || !cfg.Policy.Admins[2].Scoped() {
+		t.Fatal("scoped: the entries with types only")
+	}
+	shown, _ := json.Marshal(cfg.Policy.Admins)
+	if string(shown) != `["role:secrets_admin",{"issuer":"`+issuer+`","principal":"group:ops"},`+
+		`{"issuer":"`+issuer+`/","principal":"client:writer","types":["user_hash","http"]},`+
+		`{"principal":"subject:`+issuer+`|alice","types":["s3"]}]` {
+		t.Fatalf("as the console shows them: %s", shown)
+	}
+
+	refused := map[string]string{
+		"no issuer":                `    - {principal: client:writer, types: [user_hash]}` + "\n",
+		"an unknown issuer":        `    - {principal: client:writer, issuer: https://elsewhere.example, types: [user_hash]}` + "\n",
+		"no types":                 `    - {principal: client:writer, issuer: ` + issuer + `, types: []}` + "\n",
+		"an upper-case type":       `    - {principal: client:writer, issuer: ` + issuer + `, types: [User_Hash]}` + "\n",
+		"a type with a space":      `    - {principal: client:writer, issuer: ` + issuer + `, types: ["user hash"]}` + "\n",
+		"an empty type":            `    - {principal: client:writer, issuer: ` + issuer + `, types: [""]}` + "\n",
+		"a service login":          `    - {principal: client:writer, issuer: ` + issuer + `, types: [tresor_service_login]}` + "\n",
+		"a key record":             `    - {principal: client:writer, issuer: ` + issuer + `, types: [tresor_unwrap_key]}` + "\n",
+		"a type twice":             `    - {principal: client:writer, issuer: ` + issuer + `, types: [http, http]}` + "\n",
+		"a bad principal":          `    - {principal: writer, issuer: ` + issuer + `, types: [http]}` + "\n",
+		"an unknown key":           `    - {principal: client:writer, issuer: ` + issuer + `, types: [http], names: [x]}` + "\n",
+		"an administrator already": "    - client:writer\n" + `    - {principal: client:writer, issuer: ` + issuer + `, types: [http]}` + "\n",
+		"listed twice":             `    - {principal: client:writer, issuer: ` + issuer + `, types: [http]}` + "\n" + `    - {principal: client:writer, issuer: ` + issuer + `/, types: [s3]}` + "\n",
+		"a list":                   "    - [client:writer]\n",
+	}
+	for name, entries := range refused {
+		if _, err := Parse([]byte(withAdmins(entries))); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
 	}
 }

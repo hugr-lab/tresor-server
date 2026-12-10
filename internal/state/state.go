@@ -86,9 +86,13 @@ type Store interface {
 	// Delegations are the delegation grants, in the same database.
 	Delegations() DelegationStore
 	// Variables is the variables' namespace (spec 004): the same rules, its own entries - a Secret of type
-	// variable whose params hold "value", sealed as a secret's. Its own Variables is itself; its Delegations
-	// are this store's.
+	// variable whose params hold "value", sealed as a secret's. Its own Variables and Types are itself; its
+	// Delegations are this store's.
 	Variables() Store
+	// Types is the use-by-type rules' namespace (spec 042): one entry per secret type, named by the type, with
+	// no params; its grants give `use` on every secret of that type. The same rules, its own entries. Its own
+	// Types and Variables are itself; its Delegations are this store's.
+	Types() Store
 	// Ping says whether the store answers.
 	Ping(ctx context.Context) error
 	Close() error

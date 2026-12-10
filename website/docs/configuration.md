@@ -95,6 +95,69 @@ longer carries the role; revoking by actor is per client.
 
 For Microsoft Entra ID, see tresor's [Entra guide](https://hugr-lab.github.io/tresor/entra/).
 
+### Administrators of some types
+
+An entry of `policy.admins` (spec 042) is a principal, or a mapping:
+
+```yaml
+policy:
+  admins:
+    - role:secrets_admin                                         # every secret, from any issuer
+    - {principal: group:ops, issuer: https://idp.example/realms/lake}  # every secret, this issuer's group only
+    - principal: client:ingest                                   # the secrets of these types only
+      issuer: https://idp.example/realms/lake
+      types: [user_hash, http]
+```
+
+**Entry forms:**
+
+- A text is an administrator of every secret, from any issuer, as before.
+- A mapping names its `issuer`, one of `issuers`. A `subject:` names its own, so it needs none.
+- A mapping without `types` is an administrator of every secret, from that issuer only.
+- A principal is listed once per issuer.
+
+**Rights of an entry with `types`:**
+
+- **Its secrets.** On secrets of those types it creates, replaces, annotates and drops. Write types in lower
+  case, as clients send them; they are compared exactly. The service's own types (`tresor_service_login`,
+  `tresor_unwrap_key`) cannot be listed.
+- **Plain material only.** It cannot write a reference (`ref+`), a generated value or a computed one (`mint+`,
+  `${…}`), or `token_exchange`. Such a write is `403 no_verb` whatever its syntax. The service resolves and makes
+  those with its own identity, so writing them would reach past the entry's types. A secret of its type that an
+  administrator of every secret wrote with such material is not its to manage.
+- **A replace stays within its types.**
+- **No grants.** It grants nothing and does not take `use` from being an administrator. Who reads what it writes
+  is set by a [use-by-type rule](#use-by-type) or by a grant.
+- **Nothing else.** It gets no variables, no console, no `/admin/v1`, no central revocation. Through a server
+  acting for a user, its verbs pass as the actor rule lists them, as for any administrator.
+- **`whoami`.** `permissions.create` is `{"types": [...]}`.
+
+From the environment, `TRESOR_POLICY__ADMINS` takes the same list as YAML.
+
+### Use by type
+
+A **use-by-type rule** gives `use` on every secret of a type, existing ones and new, to a role or a group.
+
+- **It is policy, not configuration.** It is kept in the state store as grants are, and every replica reads it
+  on every request.
+- **Who sets it.** Administrators of every secret, in the console (**Access**, `type:<name>`) or through the
+  API:
+
+  ```bash
+  curl -X PUT "$TRESOR/admin/v1/types/user_hash/grants/readers" -H "Authorization: Bearer $ADMIN_TOKEN" \
+    -d '{"principal": "group:readers", "verbs": ["use"]}'
+  curl "$TRESOR/admin/v1/types" -H "Authorization: Bearer $ADMIN_TOKEN"              # the rules
+  curl -X DELETE "$TRESOR/admin/v1/types/user_hash/grants/readers" -H "Authorization: Bearer $ADMIN_TOKEN"
+  ```
+
+- **Shape.** A rule names `role:` or `group:` principals and gives `use` only. Its type is in lower case and is
+  never one of the service's own.
+- **Where its `use` shows.** In a secret's descriptor (`permissions`), not among the secret's grants. The
+  console shows it on the secret's page as "By its type".
+- **Through a server.** A server acting for users reads with its own grants and with the rules that name it.
+- **Removal.** Taking a rule back ends that `use` at once.
+- **With the console off.** The rules' routes are served with the console or without it (`ui.enabled: false`).
+
 Four settings of an issuer are this service's own (specs 026, 030, 038):
 
 | Setting | |

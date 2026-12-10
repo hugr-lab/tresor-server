@@ -78,7 +78,7 @@ type Event struct {
 	Principal string    `json:"principal,omitempty"`
 	Actor     string    `json:"actor,omitempty"` // the server acting under a delegation grant
 	Roles     []string  `json:"roles,omitempty"`
-	Entry     string    `json:"entry,omitempty"` // secret, variable
+	Entry     string    `json:"entry,omitempty"` // secret, variable, type (a use-by-type rule, spec 042)
 	Name      string    `json:"name,omitempty"`
 	Target    string    `json:"target,omitempty"` // a grant's principal
 	Version   int64     `json:"version,omitempty"`

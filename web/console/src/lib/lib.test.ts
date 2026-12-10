@@ -5,6 +5,7 @@ import { buildRef, parseRef, allowed } from './refs'
 import { ident, sqlPreview } from './sql'
 import { ago } from './time'
 import { localPath } from './paths'
+import { adminText, ruleType } from './policy'
 import type { Source } from './types'
 
 const vault: Source = { name: 'vault-us', kind: 'vault', named: true, connection: '', allow: ['secret/duckdb/*'], cache_ttl: '0s' }
@@ -181,5 +182,23 @@ describe('localPath (the return after a sign-in)', () => {
       '/secrets/\\evil', '/a\nb', '/a\tb', '/a\u0000b', '/a\u007fb', undefined]) {
       expect(localPath(p)).toBeUndefined()
     }
+  })
+})
+
+describe('policy', () => {
+  it('shows an administrator as written', () => {
+    expect(adminText('role:secrets_admin')).toBe('role:secrets_admin')
+    expect(adminText({ principal: 'group:ops', issuer: 'https://idp' })).toBe('group:ops from https://idp')
+    expect(adminText({ principal: 'client:w', issuer: 'https://idp', types: ['user_hash', 'http'] })).toBe(
+      'client:w from https://idp · types user_hash, http',
+    )
+  })
+
+  it('names the types a rule may give use on', () => {
+    expect(ruleType('user_hash')).toBe(true)
+    expect(ruleType('User_Hash')).toBe(false)
+    expect(ruleType('user hash')).toBe(false)
+    expect(ruleType('')).toBe(false)
+    expect(ruleType('tresor_service_login')).toBe(false)
   })
 })

@@ -3,6 +3,7 @@
 package config
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -10,14 +11,20 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
+	"go.yaml.in/yaml/v3"
+
+	"github.com/hugr-lab/tresor-server/internal/login"
 	"github.com/hugr-lab/tresor-server/internal/material"
+	"github.com/hugr-lab/tresor-server/internal/unwrap"
 )
 
 // Config is the whole server configuration.
@@ -855,13 +862,83 @@ type ServiceRule struct {
 // Policy is the service-level part of the permissions (specs/009): the admins, who alone manage secrets
 // and grant their use, and the servers allowed to act for users.
 type Policy struct {
-	Admins []string `yaml:"admins"`
+	// Admins manage secrets: every secret, or (spec 042) the secrets of some types only
+	Admins []Admin `yaml:"admins"`
 	// Actors are the servers allowed to act for users (delegation grants). Under a grant `use` is the actor's
 	// own (what an admin granted the server); a management verb listed here passes through the server only for
 	// a user who is an admin themselves - administration through a server acting for users (specs/009).
 	Actors []ActorRule `yaml:"actors"`
 	// Create is gone (specs/009): kept only to refuse a config that still has it, with a word on why
 	Create any `yaml:"create"`
+}
+
+// Admin is one of policy.admins: a principal, written as a text (an administrator of every secret, from any issuer)
+// or as a mapping. A mapping pins the principal to its issuer, and with Types (spec 042) makes it an administrator
+// of the secrets of those types only: it creates, replaces, annotates and drops them - plain material only - and
+// grants nothing; `use` on them comes from grants and the use-by-type rules, which administrators of every secret
+// set. No console, no variables, no central revocation.
+type Admin struct {
+	Principal string `yaml:"principal"`
+	// Issuer pins the principal to the issuer whose token carries it; required in a mapping, but for a subject:,
+	// which names its issuer
+	Issuer string `yaml:"issuer"`
+	// Types are secret types, in lower case as clients send them; none: every secret
+	Types []string `yaml:"types"`
+}
+
+// Scoped says whether the administrator is of some types only (spec 042).
+func (a Admin) Scoped() bool { return a.Types != nil }
+
+// UnmarshalYAML reads a text (the principal) or a mapping of principal, issuer and types - no other key.
+func (a *Admin) UnmarshalYAML(n *yaml.Node) error {
+	if n.Kind == yaml.ScalarNode {
+		var p string
+		if err := n.Decode(&p); err != nil {
+			return err
+		}
+		*a = Admin{Principal: p}
+		return nil
+	}
+	if n.Kind != yaml.MappingNode {
+		return fmt.Errorf("line %d: an administrator is a principal, or {principal, issuer, types}", n.Line)
+	}
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		if k := n.Content[i].Value; k != "principal" && k != "issuer" && k != "types" {
+			return fmt.Errorf("line %d: field %s not found in type config.Admin", n.Content[i].Line, k)
+		}
+	}
+	type plain Admin
+	var out plain
+	if err := n.Decode(&out); err != nil {
+		return err
+	}
+	*a = Admin(out)
+	return nil
+}
+
+// MarshalJSON writes an administrator as it was given: a principal alone as a text, otherwise a mapping (the
+// console's service view).
+func (a Admin) MarshalJSON() ([]byte, error) {
+	if a.Issuer == "" && a.Types == nil {
+		return json.Marshal(a.Principal)
+	}
+	out := map[string]any{"principal": a.Principal}
+	if a.Issuer != "" {
+		out["issuer"] = a.Issuer
+	}
+	if a.Types != nil {
+		out["types"] = a.Types
+	}
+	return json.Marshal(out)
+}
+
+// adminFromText decodes a text where an administrator belongs (a TRESOR_POLICY__ADMINS list, read as YAML) as
+// its principal.
+func adminFromText(from, to reflect.Type, data any) (any, error) {
+	if to == reflect.TypeOf(Admin{}) && from.Kind() == reflect.String {
+		return Admin{Principal: data.(string)}, nil
+	}
+	return data, nil
 }
 
 // ActorRule lets a service (a client: principal) act for users with the verbs listed: `use` (its own grants),
@@ -1152,8 +1229,8 @@ func (c *Config) validate() error {
 		return errors.New("policy.create is gone (tresor specs/009): only admins create secrets - list them in " +
 			"policy.admins")
 	}
-	for i, p := range c.Policy.Admins {
-		if err := checkPrincipal(p); err != nil {
+	for i, a := range c.Policy.Admins {
+		if err := checkAdmin(a, c.Policy.Admins[:i], c.Issuers); err != nil {
 			return fmt.Errorf("policy.admins[%d]: %w", i, err)
 		}
 	}
@@ -1400,6 +1477,51 @@ func (k *KEK) validate(where string) error {
 	if k.KeyEnv != "" && IsSettingVariable(k.KeyEnv) {
 		return fmt.Errorf("%s.key_env names %s, which is read as configuration - give the KEK a variable of "+
 			"its own", where, k.KeyEnv)
+	}
+	return nil
+}
+
+// checkAdmin checks one of policy.admins against those before it: a principal; in a mapping, pinned to one of the
+// issuers (a subject: names its own); types (spec 042) that are secret types in lower case, none of the service's
+// own; never the same principal twice for one issuer.
+func checkAdmin(a Admin, before []Admin, issuers []Issuer) error {
+	if err := checkPrincipal(a.Principal); err != nil {
+		return err
+	}
+	mapping := a.Issuer != "" || a.Types != nil
+	if mapping && a.Issuer == "" && !strings.HasPrefix(a.Principal, "subject:") {
+		// a role, a group or a client id is the issuer's to give: pinned, so another issuer's same-named one does
+		// not pass for it
+		return errors.New("names its issuer (only a subject: names its own)")
+	}
+	if a.Issuer != "" && !slices.ContainsFunc(issuers, func(is Issuer) bool { return IssuerKey(is.Issuer) == IssuerKey(a.Issuer) }) {
+		return errors.New("the issuer is not one of issuers")
+	}
+	if a.Types != nil && len(a.Types) == 0 {
+		return errors.New("lists no types: leave types out for an administrator of every secret")
+	}
+	for j, t := range a.Types {
+		switch {
+		case t == "" || strings.TrimSpace(t) != t || strings.IndexFunc(t, unicode.IsSpace) >= 0:
+			return fmt.Errorf("types[%d] is empty or holds whitespace", j)
+		case strings.IndexFunc(t, unicode.IsControl) >= 0 || !utf8.ValidString(t) || utf8.RuneCountInString(t) > 200:
+			return fmt.Errorf("types[%d] is not a secret type", j)
+		case strings.ToLower(t) != t:
+			return fmt.Errorf("types[%d] is not in lower case: clients send a secret's type in lower case", j)
+		case t == login.Type || t == unwrap.Type:
+			return fmt.Errorf("types[%d] is one of the service's own types: an administrator of every secret's", j)
+		case slices.Contains(a.Types[:j], t):
+			return fmt.Errorf("types[%d] is listed twice", j)
+		}
+	}
+	for _, b := range before {
+		if b.Principal != a.Principal {
+			continue
+		}
+		// one issuer's principal is listed once: an unpinned entry is every issuer's
+		if b.Issuer == "" || a.Issuer == "" || IssuerKey(b.Issuer) == IssuerKey(a.Issuer) {
+			return errors.New("the principal is listed already, for the same issuer: one entry each")
+		}
 	}
 	return nil
 }

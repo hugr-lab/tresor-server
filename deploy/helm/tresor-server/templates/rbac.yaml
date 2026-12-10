@@ -9,7 +9,7 @@ metadata:
   labels: {{- include "tresor.labels" . | nindent 4 }}
 rules:
   - apiGroups: [tresor.hugr-lab.io]
-    resources: [tresorsecrets, tresorvariables, tresorgrants, tresormintedtokens, tresoractors, tresordatakeys, tresorkeyrings]
+    resources: [tresorsecrets, tresorvariables, tresorsecrettypes, tresorgrants, tresormintedtokens, tresoractors, tresordatakeys, tresorkeyrings]
     verbs: [get, list, create, update, delete, deletecollection]
 ---
 apiVersion: rbac.authorization.k8s.io/v1

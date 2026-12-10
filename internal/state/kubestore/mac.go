@@ -83,8 +83,8 @@ type keyringSpec struct {
 // newCanon starts a record's canonical encoding (the shared one: package canon).
 func newCanon(k kind, instance string) *canon.Canon { return canon.New(k.name, instance) }
 
-// canonical is a secret's (k: TresorSecret) or a variable's (TresorVariable): the kind keeps one from verifying
-// as the other.
+// canonical is a secret's (k: TresorSecret), a variable's (TresorVariable) or a use-by-type rule's (TresorSecretType):
+// the kind keeps one from verifying as another.
 func (s *secretSpec) canonical(k kind, instance string) []byte {
 	c := newCanon(k, instance)
 	c.Str(s.Name)

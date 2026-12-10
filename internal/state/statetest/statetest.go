@@ -61,19 +61,47 @@ func Run(t *testing.T, open Opener) {
 		t.Run("ConcurrentWriters", func(t *testing.T) { testConcurrentWriters(t, variables) })
 		t.Run("SecondHandle", func(t *testing.T) { testSecondHandle(t, variables) })
 	})
+	// spec 042: the use-by-type rules' namespace too
+	types := func(t *testing.T) Handles {
+		h := open(t)
+		v := Handles{First: h.First.Types(), Replicas: h.Replicas}
+		if h.Another != nil {
+			v.Another = func() state.Store { return h.Another().Types() }
+		}
+		return v
+	}
+	t.Run("Types", func(t *testing.T) {
+		t.Run("CreateGetList", func(t *testing.T) { testCreateGetList(t, types) })
+		t.Run("UpdateAndDelete", func(t *testing.T) { testUpdateAndDelete(t, types) })
+		t.Run("Refusals", func(t *testing.T) { testRefusals(t, types) })
+		t.Run("Isolation", func(t *testing.T) { testIsolation(t, types) })
+		t.Run("ExactNames", func(t *testing.T) { testExactNames(t, types) })
+		t.Run("ConcurrentWriters", func(t *testing.T) { testConcurrentWriters(t, types) })
+		t.Run("SecondHandle", func(t *testing.T) { testSecondHandle(t, types) })
+	})
 }
 
-// the secrets and the variables are two namespaces: one name in both is two entries, and a delete in one
-// leaves the other
+// the secrets, the variables and the use-by-type rules are three namespaces: one name in each is three entries,
+// and a delete in one leaves the others
 func testNamespaces(t *testing.T, open Opener) {
 	st := open(t).First
-	vars := st.Variables()
-	if vars.Variables() != vars {
-		t.Fatal("the variables' own Variables is not itself")
+	vars, types := st.Variables(), st.Types()
+	if vars.Variables() != vars || vars.Types() != vars {
+		t.Fatal("the variables' own Variables and Types are not itself")
+	}
+	if types.Types() != types || types.Variables() != types {
+		t.Fatal("the types' own Types and Variables are not itself")
 	}
 	create(t, st, "lake")
 	if _, err := vars.Get(ctx, "lake"); !errors.Is(err, state.ErrNotFound) {
 		t.Fatalf("a secret seen as a variable: %v", err)
+	}
+	if _, err := types.Get(ctx, "lake"); !errors.Is(err, state.ErrNotFound) {
+		t.Fatalf("a secret seen as a type: %v", err)
+	}
+	ty := create(t, types, "lake")
+	if _, err := vars.Get(ctx, "lake"); !errors.Is(err, state.ErrNotFound) {
+		t.Fatalf("a type seen as a variable: %v", err)
 	}
 	v := create(t, vars, "lake")
 	v.Comment = "the variable"
@@ -97,6 +125,12 @@ func testNamespaces(t *testing.T, open Opener) {
 	}
 	if list, _ := st.List(ctx); len(list) != 0 {
 		t.Fatalf("%d secrets", len(list))
+	}
+	if got, err := types.Get(ctx, "lake"); err != nil || got.Version != ty.Version || got.Comment != "c" {
+		t.Fatalf("a secret's or a variable's write changed the type: %+v %v", got, err)
+	}
+	if list, _ := types.List(ctx); len(list) != 1 {
+		t.Fatalf("%d types", len(list))
 	}
 }
 
@@ -593,13 +627,14 @@ func testReseal(t *testing.T, open Opener) {
 	now := time.Now()
 	const key = "aud\x00scope"
 
-	// under the first data key: a secret, a variable, a grant with its subject and its minted token, one without
+	// under the first data key: a secret, a variable, a type, a grant with its subject and its minted token, one without
 	first, err := env.ActiveID(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	create(t, st, "a")
 	create(t, st.Variables(), "v")
+	create(t, st.Types(), "t")
 	withSubject, without := grant("a", "node", "alice", now.Add(time.Hour)), grant("b", "node", "bob", now.Add(time.Hour))
 	without.Subject = nil
 	for _, g := range []state.Delegation{withSubject, without} {
@@ -621,14 +656,14 @@ func testReseal(t *testing.T, open Opener) {
 		t.Fatalf("rotate: %s %v", active, err)
 	}
 
-	if n, err := rs.RowsBehind(ctx, active); err != nil || n < 5 {
+	if n, err := rs.RowsBehind(ctx, active); err != nil || n < 6 {
 		t.Fatalf("rows behind the active key before the reseal: %d %v", n, err)
 	}
 	if status, err := env.Status(ctx); err != nil || len(status.IDs) != 3 || status.ActiveID != active || status.Oldest.After(status.Active) {
 		t.Fatalf("the data keys' status: %+v %v", status, err)
 	}
 	moved, skipped, err := rs.Reseal(ctx)
-	if err != nil || skipped != 0 || moved < 5 {
+	if err != nil || skipped != 0 || moved < 6 {
 		t.Fatalf("reseal: moved %d, skipped %d, %v", moved, skipped, err)
 	}
 	if again, _, err := rs.Reseal(ctx); err != nil || again != 0 {
@@ -644,7 +679,7 @@ func testReseal(t *testing.T, open Opener) {
 		for _, e := range []struct {
 			st   state.Store
 			name string
-		}{{st, "a"}, {st, "b"}, {st.Variables(), "v"}} {
+		}{{st, "a"}, {st, "b"}, {st.Variables(), "v"}, {st.Types(), "t"}} {
 			got, err := e.st.Get(ctx, e.name)
 			if err != nil || got.Version != 1 || mustJSON(t, got.Params) != mustJSON(t, secret(1).Params) {
 				t.Fatalf("%s: %s: %+v %v", when, e.name, got, err)

@@ -89,7 +89,8 @@ stores](state.md#kubernetes)):
   `--skip-crds` and `admissionPolicy.enabled: false` (the policy is cluster-scoped too).
 - **An upgrade** that changes the CRDs says so: apply the new chart's first -
   `helm pull oci://ghcr.io/hugr-lab/charts/tresor-server --version <version> --untar && kubectl apply --server-side -f tresor-server/crds/`. Variables
-  (spec 004) brought `TresorVariable`: an install from before needs it, or the service does not start.
+  (spec 004) brought `TresorVariable`, the use-by-type rules (spec 042) `TresorSecretType`: an install from
+  before needs them, or the service does not start.
 - **One installation per namespace**: a second release's admission policy would lock the first out.
 
 ## Kubernetes Secrets as material

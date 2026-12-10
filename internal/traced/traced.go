@@ -30,18 +30,21 @@ func end(s trace.Span, err error) {
 	s.End()
 }
 
-// Store traces a state.Store: its reads and writes, and the variables' namespace as itself.
+// Store traces a state.Store: its reads and writes, and the variables' and the types' namespaces as itself.
 func Store(st state.Store) state.Store {
 	s := &store{Store: st, entry: "secret"}
 	v := &store{Store: st.Variables(), entry: "variable"}
-	s.vars, v.vars = v, v // the variables' Variables is itself, as the store's is
+	t := &store{Store: st.Types(), entry: "type"}
+	s.vars, s.types = v, t
+	v.vars, v.types = v, v // a namespace's own Variables and Types are itself, as the store's are
+	t.vars, t.types = t, t
 	return s
 }
 
 type store struct {
 	state.Store
-	entry string
-	vars  *store
+	entry       string
+	vars, types *store
 }
 
 func (s *store) attr() attribute.KeyValue { return attribute.String("tresor.entry", s.entry) }
@@ -87,6 +90,8 @@ func (s *store) Update(ctx context.Context, name string, fn func(*state.Secret) 
 }
 
 func (s *store) Variables() state.Store { return s.vars }
+
+func (s *store) Types() state.Store { return s.types }
 
 func ignoreNotFound(err error) error {
 	if errors.Is(err, state.ErrNotFound) {
