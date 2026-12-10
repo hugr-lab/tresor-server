@@ -53,6 +53,6 @@ Research lives in the local, gitignored `design/` folder.
 | [037](037-console-guide/spec.md) | the console in the docs, with screenshots | implemented |
 | [038](038-spire-issuer/spec.md) | SPIFFE workloads: SPIRE as an issuer, roles by the SPIFFE ID (role_rules) | implemented |
 | [039](039-mint-unwrap/spec.md) | SQL Server backup keys unwrapped by a mint: the key by reference (a tresor_unwrap_key, a vault, Key Vault), never in a DuckDB | implemented |
-| [040](040-correlation-id/spec.md) | a statement's correlation id (`X-Correlation-Id`, tresor specs/055) in the audit and the request log | accepted |
+| [040](040-correlation-id/spec.md) | a statement's correlation id (`X-Correlation-Id`, tresor specs/055) in the audit and the request log | implemented |
 | [041](041-scoped-admins/spec.md) | scoped administrators in the configuration: some secrets by name, plain material, `use` to listed principals | withdrawn (superseded by 042) |
-| [042](042-type-scoped-admins/spec.md) | administrators of some secret types (plain material, no grant), and use-by-type rules in the state | accepted |
+| [042](042-type-scoped-admins/spec.md) | administrators of some secret types (plain material, no grant), and use-by-type rules in the state | implemented |

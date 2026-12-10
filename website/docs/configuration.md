@@ -125,8 +125,6 @@ policy:
   `${…}`), or `token_exchange`. Such a write is `403 no_verb` whatever its syntax. The service resolves and makes
   those with its own identity, so writing them would reach past the entry's types. A secret of its type that an
   administrator of every secret wrote with such material is not its to manage.
-- **Only secrets nobody granted.** A secret with a grant of its own is an administrator's of every secret, even
-  one this administrator wrote: it cannot replace, annotate or drop it.
 - **A replace stays within its types.**
 - **No grants.** It grants nothing and does not take `use` from being an administrator. Who reads what it writes
   is set by a [use-by-type rule](#use-by-type) or by a grant.
@@ -158,10 +156,10 @@ A **use-by-type rule** gives `use` on every secret of a type, existing ones and 
   console shows it on the secret's page as "By its type".
 - **Through a server.** A server acting for users reads with its own grants and with the rules that name it.
 - **Removal.** Taking a rule back ends that `use` at once.
-- **Who to give a type to.** With a rule on a type, everything that type's administrators write reaches the rule's
-  readers. DuckDB picks a secret by its scope, so such an administrator can steer what those readers' queries use.
-  Give a type, and a rule on it, for records that are that administrator's own business, such as a service's
-  users. Do not do it for credentials people's queries pick by scope.
+- **A type is given whole.** An administrator of a type manages every plain secret of it, including those an
+  administrator of every secret wrote and granted. It decides their material and scope, and so what their readers'
+  queries use: DuckDB picks a secret by its scope. Give a type, and a rule on it, as you would give every secret
+  of that type.
 - **With the console off.** The rules' routes are served with the console or without it (`ui.enabled: false`).
 
 Four settings of an issuer are this service's own (specs 026, 030, 038):
