@@ -5,7 +5,7 @@
 #
 #   scripts/ci/tresor_checkout.sh <dir> [--submodules]    # --submodules: to build it (duckdb, ...)
 set -euo pipefail
-TRESOR_COMMIT=b893eb031e289e83b6878153796813ec21fbcf75 # TEMPORARY: tresor#111's branch (specs/057: scoped_admin.test, scoped_admin_limits.test, the scoped-admin realm client) - back to main once it merges
+TRESOR_COMMIT=0c8fe899145a3a83a7cfbd9355bebdedbde0a876 # tresor main after its specs/057 (#111: administrators scoped by secret type, use by a service's rules; scoped_admin.test, scoped_admin_limits.test, the scoped-admin realm client)
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 dest="${1:?usage: tresor_checkout.sh <dir> [--submodules]}"
 
