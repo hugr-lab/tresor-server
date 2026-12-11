@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -76,6 +77,12 @@ func (s *Server) checkSign(ctx context.Context, c *auth.Caller, typ string, para
 	name, ok := sign.Text(params, sign.ParamAlgorithm)
 	if !ok || name == "" {
 		return nil, errors.New("a sign secret names its algorithm (algorithm)")
+	}
+	// what defines the signature is plain: served as stored, so a verifier reads what the service signs with
+	for _, k := range []string{sign.ParamAlgorithm, sign.ParamContext, sign.ParamRotation} {
+		if raw, ok := params[k]; ok && !plainValue(raw) {
+			return nil, fmt.Errorf("%s is plain text: no reference, generated value or ${…}", k)
+		}
 	}
 	alg, ok := sign.Lookup(name)
 	if !ok {
@@ -208,21 +215,35 @@ func checkSignKeyRecord(params map[string]json.RawMessage) error {
 
 // --- a write that generates --------------------------------------------------------------------------------
 
-// signWrite is a write's sign: the key it made (to keep, or to destroy when the write does not store it), and the
-// key the secret held when the write began (kept by a replace).
+// signWrite is a write's sign: the key it made (to keep, or to destroy when the write does not store it), the key
+// the secret held when the write began (kept by a replace), and a rotation it set in Transit (undone when the write
+// does not store it).
 type signWrite struct {
-	plan    *signPlan
-	made    *sign.Made // a key this write made
-	kept    *sign.Made // the key the secret held, kept
-	outside bool       // the secret held a mint+sign:// reference to a key made outside
+	plan                 *signPlan
+	made                 *sign.Made // a key this write made
+	kept                 *sign.Made // the key the secret held, kept
+	ifNoneMatch, ifMatch string
+	rotationSet          bool   // the write set the kept key's rotation in Transit before it stored the secret
+	rotationOld          string // ... and what it was
+}
+
+// generateOf: the secret's mint+sign:// reference is generate (a key the service made, or one it should hold).
+func generateOf(params map[string]json.RawMessage) (param string, ok bool) {
+	for k, v := range sign.Operations(params) {
+		if ref, err := sign.ParseRef(v); err == nil && ref.Generate {
+			return k, true
+		}
+	}
+	return "", false
 }
 
 // prepareSign reads the secret as it is and makes a key when the write asks for one and the secret has none
 // (tresor specs/060): a create, or a replace over a secret with no mint+sign://. A create that finds the secret
-// (If-None-Match: *) makes none. A replace that changes rotation_period applies it to the store first.
-func (s *Server) prepareSign(ctx context.Context, name string, plan *signPlan, ifNoneMatch string) (*signWrite, error) {
-	sw := &signWrite{plan: plan}
-	if plan == nil {
+// (If-None-Match: *) makes none. A replace that changes rotation_period, checked first against the secret as it
+// is, applies it to the store before the secret is stored. The caller is authorized before (mayWrite).
+func (s *Server) prepareSign(ctx context.Context, name string, plan *signPlan, ifNoneMatch, ifMatch string) (*signWrite, error) {
+	sw := &signWrite{plan: plan, ifNoneMatch: ifNoneMatch, ifMatch: ifMatch}
+	if plan == nil || !plan.generate {
 		return sw, nil // the guard refuses a replace over a secret with a key the service made
 	}
 	cur, err := s.store.Get(ctx, name)
@@ -232,28 +253,34 @@ func (s *Server) prepareSign(ctx context.Context, name string, plan *signPlan, i
 	case err != nil:
 		return nil, fmt.Errorf("%w: the secret could not be read now", errKeyUnavailable)
 	}
-	if cur != nil {
-		if m, ok := sign.MadeOf(cur.Hidden); ok {
-			sw.kept = &m
-		} else if len(sign.Operations(cur.Params)) > 0 {
-			sw.outside = true
-		}
-	}
-	if !plan.generate {
-		return sw, nil
-	}
 	if cur != nil && ifNoneMatch == "*" {
 		return sw, nil // the write answers 412: no key
 	}
-	if sw.outside {
-		return nil, fmt.Errorf("%w: mint+sign://generate over a secret whose keys were made outside - delete the secret to stop signing", errInvalid)
+	if cur != nil {
+		if m, ok := sign.MadeOf(cur.Hidden); ok {
+			sw.kept = &m
+		} else if _, gen := generateOf(cur.Params); !gen && len(sign.Operations(cur.Params)) > 0 {
+			return nil, fmt.Errorf("%w: mint+sign://generate over a secret whose keys were made outside - delete the secret to stop signing", errInvalid)
+		}
 	}
 	if sw.kept != nil {
-		// a replace keeps the key; a changed rotation reaches the store first (tresor specs/060)
-		if old, _ := sign.ParseRotation(cur.Params); sw.kept.Store == "transit" && old != plan.rotation {
-			if err := s.signTransit(sw.kept.Mount).SetRotation(ctx, sw.kept.Name, plan.rotation); err != nil {
+		// a replace keeps the key: checked now as the guard will, so a refused replace never reaches the store
+		if ifMatch != "" && ifMatch != "*" && ifMatch != strconv.Quote(strconv.FormatInt(cur.Version, 10)) {
+			return nil, errPrecondition
+		}
+		if err := keepsMade(cur, plan); err != nil {
+			return nil, err
+		}
+		old, _ := sign.ParseRotation(cur.Params)
+		if sw.kept.Store == "transit" && old != plan.rotation {
+			t, err := s.madeTransit(*sw.kept)
+			if err == nil {
+				err = t.SetRotation(ctx, sw.kept.Name, plan.rotation)
+			}
+			if err != nil {
 				return nil, s.signStoreErr(err)
 			}
+			sw.rotationSet, sw.rotationOld = true, old
 		}
 		return sw, nil
 	}
@@ -263,6 +290,18 @@ func (s *Server) prepareSign(ctx context.Context, name string, plan *signPlan, i
 	}
 	sw.made = made
 	return sw, nil
+}
+
+// keepsMade: a replace over a secret whose key the service made keeps its algorithm and the param holding generate
+// (tresor specs/060).
+func keepsMade(current *state.Secret, plan *signPlan) error {
+	if prev, ok := sign.Text(current.Params, sign.ParamAlgorithm); !ok || prev != plan.alg.Name {
+		return fmt.Errorf("%w: a replace keeps the algorithm of a key the service made", errInvalid)
+	}
+	if param, ok := generateOf(current.Params); !ok || param != plan.param {
+		return fmt.Errorf("%w: a replace keeps the param holding mint+sign://generate", errInvalid)
+	}
+	return nil
 }
 
 // makeKey makes one key of the plan's algorithm where the configuration keeps keys.
@@ -293,6 +332,8 @@ func (s *Server) makeKey(ctx context.Context, plan *signPlan) (*sign.Made, error
 // that does not answer 503, one that refuses the service 503 too (an operator's), with what it said logged.
 func (s *Server) signStoreErr(err error) error {
 	switch {
+	case errors.Is(err, errPrecondition), errors.Is(err, errInvalid):
+		return err
 	case errors.Is(err, sign.ErrKeyType):
 		return fmt.Errorf("%w: the service's key store refuses the key or its rotation_period", errInvalid)
 	default:
@@ -301,9 +342,15 @@ func (s *Server) signStoreErr(err error) error {
 	}
 }
 
+func sameMade(a, b *sign.Made) bool {
+	return a != nil && b != nil && a.Store == b.Store && a.Mount == b.Mount && a.Name == b.Name &&
+		string(a.Private) == string(b.Private)
+}
+
 // guard checks, inside the write's compare-and-set, the secret as it is now against what the write began from
-// (tresor specs/060): a key this write made only for a secret that has none; a kept key the same one; a secret
-// with a key the service made keeps its reference and its algorithm, and takes no public_keys.
+// (tresor specs/060). A key this write made goes to a secret that has none; a secret made since by another write
+// keeps its own key (an unconditional write replaces it). A kept key is the same one. A secret with a key the
+// service made keeps its reference and its algorithm, and takes no public_keys.
 func (sw *signWrite) guard(current, next *state.Secret) error {
 	var now *sign.Made
 	if current != nil {
@@ -320,24 +367,30 @@ func (sw *signWrite) guard(current, next *state.Secret) error {
 		return nil
 	}
 	switch {
-	case sw.made != nil && now != nil:
-		return errPrecondition // made concurrently: this write's key goes
-	case sw.kept != nil && (now == nil || now.Store != sw.kept.Store || now.Name != sw.kept.Name ||
-		string(now.Private) != string(sw.kept.Private)):
+	case sw.made == nil && sw.kept == nil:
+		return errPrecondition // no key in hand: a create that found the secret, gone since - never a secret with none
+	case sw.made != nil && now != nil && !sameMade(sw.made, now):
+		if sw.ifNoneMatch != "" || sw.ifMatch != "" {
+			return errPrecondition
+		}
+		// made by another write since: this one replaces it, keeping that key - its own goes
+		if err := keepsMade(current, sw.plan); err != nil {
+			return err
+		}
+		next.Hidden = current.Hidden
+		return nil
+	case sw.kept != nil && !sameMade(sw.kept, now):
 		return errPrecondition // the secret changed since it was read
-	case sw.made == nil && sw.kept == nil && current != nil:
-		return errPrecondition // a create that found the secret, or one made since it was read: no key here
 	}
 	if now == nil {
+		if current != nil {
+			if _, gen := generateOf(current.Params); !gen && len(sign.Operations(current.Params)) > 0 {
+				return fmt.Errorf("%w: mint+sign://generate over a secret whose keys were made outside - delete the secret to stop signing", errInvalid)
+			}
+		}
 		return nil
 	}
-	if prev, ok := sign.Text(current.Params, sign.ParamAlgorithm); !ok || prev != sw.plan.alg.Name {
-		return fmt.Errorf("%w: a replace keeps the algorithm of a key the service made", errInvalid)
-	}
-	if _, ok := sign.Operations(current.Params)[sw.plan.param]; !ok {
-		return fmt.Errorf("%w: a replace keeps the param holding mint+sign://generate", errInvalid)
-	}
-	return nil
+	return keepsMade(current, sw.plan)
 }
 
 // hidden is what the write stores of the key: the one it made, or the one kept.
@@ -351,23 +404,58 @@ func (sw *signWrite) hidden() map[string]json.RawMessage {
 	return nil
 }
 
-// discard destroys a key this write made and did not store (tresor specs/060: a write that does not store the
-// secret leaves no key).
-func (s *Server) discard(sw *signWrite, saved *state.Secret) {
-	if sw == nil || sw.made == nil || sw.made.Store != "transit" {
+// settle makes the stores agree with what the write stored, read again now (tresor specs/060: a write that does not
+// store the secret leaves no key): a Transit key it made that the secret does not hold is deleted; a rotation it set
+// on a kept key the secret does not hold is set back. A secret that does not read now keeps both, logged - a write
+// may have committed and failed to say so.
+func (s *Server) settle(sw *signWrite, name string) {
+	if sw == nil || ((sw.made == nil || sw.made.Store != "transit") && !sw.rotationSet) {
 		return
-	}
-	if saved != nil {
-		if m, ok := sign.MadeOf(saved.Hidden); ok && m.Name == sw.made.Name {
-			return
-		}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	if err := s.signTransit(sw.made.Mount).Delete(ctx, sw.made.Name); err != nil {
-		s.log.Error("a signing key made for a write that did not store it was not deleted: delete it in Transit",
-			"key", sw.made.Mount+"/"+sw.made.Name, "reason", err.Error())
+	cur, err := s.store.Get(ctx, name)
+	if err != nil && !errors.Is(err, state.ErrNotFound) {
+		s.log.Error("a signing key write could not be checked: its key and rotation are left as they are", "secret", name,
+			"reason", err.Error())
+		return
 	}
+	var held *sign.Made
+	if err == nil {
+		if m, ok := sign.MadeOf(cur.Hidden); ok {
+			held = &m
+		}
+	}
+	if sw.made != nil && sw.made.Store == "transit" && !sameMade(sw.made, held) {
+		if t, err := s.madeTransit(*sw.made); err == nil {
+			err = t.Delete(ctx, sw.made.Name)
+			if err == nil {
+				return
+			}
+			s.log.Error("a signing key made for a write that did not store it was not deleted: delete it in Transit",
+				"key", sw.made.Mount+"/"+sw.made.Name, "reason", err.Error())
+		}
+	}
+	if sw.rotationSet && sameMade(sw.kept, held) {
+		if now, _ := sign.ParseRotation(cur.Params); now != sw.plan.rotation {
+			if t, err := s.madeTransit(*sw.kept); err == nil {
+				if err := t.SetRotation(ctx, sw.kept.Name, sw.rotationOld); err != nil {
+					s.log.Error("a signing key's rotation set for a replace that was not stored was not set back",
+						"secret", name, "key", sw.kept.Mount+"/"+sw.kept.Name, "reason", err.Error())
+				}
+			}
+		}
+	}
+}
+
+// madeTransit is the Transit a key the service made is in - only its configured mount and prefix (a key named
+// anywhere else, in a row from before control characters were refused in param names, is none of the service's).
+func (s *Server) madeTransit(m sign.Made) (sign.Transit, error) {
+	t := s.cfg.Sign.Transit
+	if m.Mount != t.MountOr() || !strings.HasPrefix(m.Name, t.PrefixOr()) {
+		return sign.Transit{}, fmt.Errorf("%w: a made key outside sign.transit's mount and prefix", material.ErrKeyFault)
+	}
+	return s.signTransit(m.Mount), nil
 }
 
 // destroyKey deletes the key of a secret deleted (tresor specs/060): sealed keys went with the row; a Transit key
@@ -380,7 +468,11 @@ func (s *Server) destroyKey(name string, hidden map[string]json.RawMessage) {
 	s.signLists.forget(m.Mount + "/" + m.Name)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	if err := s.signTransit(m.Mount).Delete(ctx, m.Name); err != nil {
+	t, err := s.madeTransit(m)
+	if err == nil {
+		err = t.Delete(ctx, m.Name)
+	}
+	if err != nil {
 		s.log.Error("the signing key of a deleted secret was not deleted: delete it in Transit", "secret", name,
 			"key", m.Mount+"/"+m.Name, "reason", err.Error())
 		return
@@ -390,6 +482,36 @@ func (s *Server) destroyKey(name string, hidden map[string]json.RawMessage) {
 
 func (s *Server) signTransit(mount string) sign.Transit {
 	return sign.Transit{V: s.signVault, Mount: mount}
+}
+
+// mayWrite says, before any check that reads another entry or a key store (spec 045), whether the caller may write
+// name - as upsert decides it again inside the compare-and-set - and answers 403 when not: the same answer for a
+// name it cannot see as for a missing one it may not create.
+func (s *Server) mayWrite(w http.ResponseWriter, r *http.Request, c *auth.Caller, name, typ string) bool {
+	ns, _ := s.of(r)
+	cur, err := ns.Describe(r.Context(), name)
+	switch {
+	case errors.Is(err, state.ErrNotFound):
+		if s.mayCreate(r, c, typ) {
+			return true
+		}
+	case err != nil:
+		s.unavailable(w, "read", name, err)
+		return false
+	default:
+		verbs := s.verbs(r, c, cur)
+		if slices.Contains(verbs, "update") {
+			return true
+		}
+		if len(verbs) > 0 && s.mayCreate(r, c, typ) {
+			kind, detail := s.refusal(c, "update")
+			problem(w, http.StatusForbidden, kind, detail)
+			return false
+		}
+	}
+	kind, _ := s.refusal(c, "create")
+	problem(w, http.StatusForbidden, kind, "the caller may not create "+strconv.Quote(name))
+	return false
 }
 
 // --- the keys a secret signs with -------------------------------------------------------------------------------
@@ -434,63 +556,76 @@ func (l *signLists) forget(key string) {
 }
 
 // transitVersions are a Transit key's versions that sign, as read within a minute; fresh reads again now.
-func (s *Server) transitVersions(ctx context.Context, mount, name string, a sign.Algorithm, fresh bool) ([]sign.Version, error) {
-	e := s.signLists.entry(mount + "/" + name)
+func (s *Server) transitVersions(ctx context.Context, t sign.Transit, name string, a sign.Algorithm, fresh bool) ([]sign.Version, time.Time, error) {
+	e := s.signLists.entry(t.Mount + "/" + name)
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if !fresh && s.now().Before(e.until) {
-		return e.list, nil
+		return e.list, e.until, nil
 	}
-	list, err := s.signTransit(mount).Versions(ctx, name, a)
+	list, err := t.Versions(ctx, name, a)
 	if err != nil {
-		return nil, err
+		return nil, time.Time{}, err
 	}
 	e.list, e.until = list, s.now().Add(signListTTL)
-	return list, nil
+	return list, e.until, nil
 }
 
 // signKeys are the keys a secret signs with now: for a key the service made, read from where it is; for keys made
 // outside, its written public_keys, each with how it signs (a key record's private key by its public half, a
 // Transit version by its).
-func (s *Server) signKeys(ctx context.Context, sec *state.Secret, ref sign.Ref, a sign.Algorithm, fresh bool) ([]signKey, error) {
+func (s *Server) signKeys(ctx context.Context, sec *state.Secret, ref sign.Ref, a sign.Algorithm, fresh bool) ([]signKey, time.Time, error) {
+	keys, until, err := s.signKeysOf(ctx, sec, ref, a, fresh)
+	if until.IsZero() {
+		until = s.now().Add(signListTTL)
+	}
+	return keys, until, err
+}
+
+func (s *Server) signKeysOf(ctx context.Context, sec *state.Secret, ref sign.Ref, a sign.Algorithm, fresh bool) ([]signKey, time.Time, error) {
+	var never time.Time
 	if ref.Generate {
 		m, ok := sign.MadeOf(sec.Hidden)
 		if !ok {
-			return nil, fmt.Errorf("%w: the secret holds no key the service made", material.ErrKeyGone)
+			return nil, never, fmt.Errorf("%w: the secret holds no key the service made", material.ErrKeyGone)
 		}
 		if m.Store == "sealed" {
 			signer, err := sign.ParsePrivateDER(m.Private)
 			if err != nil {
-				return nil, fmt.Errorf("%w: the sealed key does not open", material.ErrKeyFault)
+				return nil, never, fmt.Errorf("%w: the sealed key does not open", material.ErrKeyFault)
 			}
 			pub, err := sign.PublicOf(a, signer)
 			if err != nil {
-				return nil, fmt.Errorf("%w: the sealed key is not the algorithm's", material.ErrKeyFault)
+				return nil, never, fmt.Errorf("%w: the sealed key is not the algorithm's", material.ErrKeyFault)
 			}
-			return []signKey{{pub: pub, signer: signer}}, nil
+			return []signKey{{pub: pub, signer: signer}}, never, nil
 		}
-		versions, err := s.transitVersions(ctx, m.Mount, m.Name, a, fresh)
+		t, err := s.madeTransit(m)
 		if err != nil {
-			return nil, err
+			return nil, never, err
+		}
+		versions, until, err := s.transitVersions(ctx, t, m.Name, a, fresh)
+		if err != nil {
+			return nil, never, err
 		}
 		out := make([]signKey, len(versions))
 		for i, v := range versions {
 			out[i] = signKey{pub: v.Public, version: v.Number}
 		}
-		return out, nil
+		return out, until, nil
 	}
 	written, err := sign.PublicKeys(a, sec.Params[sign.ParamPublicKeys])
 	if err != nil || len(written) == 0 {
-		return nil, fmt.Errorf("%w: public_keys does not read", material.ErrKeyFault)
+		return nil, never, fmt.Errorf("%w: public_keys does not read", material.ErrKeyFault)
 	}
 	out := make([]signKey, 0, len(written))
 	if ref.Record != "" {
 		rec, err := s.store.Get(ctx, ref.Record)
 		if errors.Is(err, state.ErrNotFound) || (err == nil && !sign.IsType(rec.Type)) {
-			return nil, fmt.Errorf("%w: no %s %q", material.ErrKeyGone, sign.Type, ref.Record)
+			return nil, never, fmt.Errorf("%w: no %s %q", material.ErrKeyGone, sign.Type, ref.Record)
 		}
 		if err != nil {
-			return nil, fmt.Errorf("%w: the key record", material.ErrKeyUnavailable)
+			return nil, never, fmt.Errorf("%w: the key record", material.ErrKeyUnavailable)
 		}
 		texts, _ := sign.Texts(rec.Params[sign.ParamKeys])
 		held := map[string]crypto.Signer{}
@@ -504,11 +639,16 @@ func (s *Server) signKeys(ctx context.Context, sec *state.Secret, ref sign.Ref, 
 		for _, pub := range written {
 			out = append(out, signKey{pub: pub, signer: held[pub.Fingerprint]}) // nil: no private half held - 500 at a sign
 		}
-		return out, nil
+		return out, never, nil
 	}
-	versions, err := s.transitVersions(ctx, ref.Mount, ref.Key, a, fresh)
+	// a Transit key made outside: within the allowlist as configured now, as unwrap's (spec 039) - never resolved
+	// outside it
+	if !s.signTransitAdmits(ref) {
+		return nil, never, fmt.Errorf("%w: the Transit key is not admitted by sign.transit.allow", material.ErrKeyFault)
+	}
+	versions, until, err := s.transitVersions(ctx, s.signTransit(ref.Mount), ref.Key, a, fresh)
 	if err != nil {
-		return nil, err
+		return nil, never, err
 	}
 	byFP := map[string]int{}
 	for _, v := range versions {
@@ -517,30 +657,26 @@ func (s *Server) signKeys(ctx context.Context, sec *state.Secret, ref sign.Ref, 
 	for _, pub := range written {
 		out = append(out, signKey{pub: pub, version: byFP[pub.Fingerprint]}) // 0: not in Transit now - the one 422
 	}
-	return out, nil
+	return out, until, nil
 }
 
-// signPublicKeys is a made key's public_keys for a read: the list, never empty, or the problem to answer.
-func (s *Server) signPublicKeys(ctx context.Context, sec *state.Secret) (json.RawMessage, *mintProblem) {
-	ops := sign.Operations(sec.Params)
-	var ref sign.Ref
-	for _, v := range ops {
-		ref, _ = sign.ParseRef(v)
-	}
+// signPublicKeys is a made key's public_keys for a read - the list, never empty, and until when it holds - or the
+// problem to answer.
+func (s *Server) signPublicKeys(ctx context.Context, sec *state.Secret) (json.RawMessage, time.Time, *mintProblem) {
 	name, _ := sign.Text(sec.Params, sign.ParamAlgorithm)
 	a, ok := sign.Lookup(name)
-	if !ok || !ref.Generate {
-		return nil, &mintProblem{http.StatusInternalServerError, "service_error", "the secret's signing key cannot be served by this version"}
+	if !ok {
+		return nil, time.Time{}, &mintProblem{http.StatusInternalServerError, "service_error", "the secret's signing key cannot be served by this version"}
 	}
-	keys, err := s.signKeys(ctx, sec, ref, a, false)
+	keys, until, err := s.signKeys(ctx, sec, sign.Ref{Generate: true}, a, false)
 	if err != nil {
-		return nil, s.signRefusal(sec.Name, err)
+		return nil, time.Time{}, s.signRefusal(sec.Name, err)
 	}
 	pubs := make([]sign.PublicKey, len(keys))
 	for i, k := range keys {
 		pubs[i] = k.pub
 	}
-	return sign.PublicKeysParam(pubs), nil
+	return sign.PublicKeysParam(pubs), until, nil
 }
 
 // signRefusal is a key store's failure at a read or a sign (tresor specs/060): refused 403 mint_refused,
@@ -595,17 +731,16 @@ func (s *Server) mintSign(w http.ResponseWriter, r *http.Request, o *observation
 		refuseInput("the input's size")
 		return
 	}
-	keys, err := s.signKeys(r.Context(), full, parsed, a, false)
-	if err == nil && want != "" && !slices.ContainsFunc(keys, func(k signKey) bool { return k.pub.Fingerprint == want }) &&
-		(parsed.Mount != "" || (parsed.Generate && full.Hidden != nil)) {
-		keys, err = s.signKeys(r.Context(), full, parsed, a, true) // a version made since the list was read
+	inTransit := parsed.Mount != ""
+	if m, ok := sign.MadeOf(full.Hidden); ok && m.Store == "transit" {
+		inTransit = true
+	}
+	keys, _, err := s.signKeys(r.Context(), full, parsed, a, false)
+	if err == nil && want != "" && inTransit && !slices.ContainsFunc(keys, func(k signKey) bool { return k.pub.Fingerprint == want }) {
+		keys, _, err = s.signKeys(r.Context(), full, parsed, a, true) // a version made since the list was read
 	}
 	if err != nil {
-		ref := s.signRefusal(full.Name, err)
-		if ref.status == http.StatusForbidden {
-			o.outcome = "refused"
-		}
-		problem(w, ref.status, ref.kind, ref.detail)
+		s.signFailed(w, o, full.Name, err)
 		return
 	}
 	var key *signKey
@@ -627,21 +762,31 @@ func (s *Server) mintSign(w http.ResponseWriter, r *http.Request, o *observation
 	case key.signer != nil:
 		sig, err = sign.Sign(a, key.signer, input, context)
 	case key.version > 0:
-		m, _ := sign.MadeOf(full.Hidden)
-		mount, kname := parsed.Mount, parsed.Key
+		var t sign.Transit
+		kname := parsed.Key
 		if parsed.Generate {
-			mount, kname = m.Mount, m.Name
+			m, _ := sign.MadeOf(full.Hidden)
+			t, err = s.madeTransit(m)
+			kname = m.Name
+		} else {
+			t = s.signTransit(parsed.Mount)
 		}
-		sig, err = s.signTransit(mount).Sign(r.Context(), kname, key.version, a, input)
-		if err != nil {
-			ref := s.signRefusal(full.Name, err)
-			if ref.status == http.StatusForbidden {
-				o.outcome = "refused"
+		if err == nil {
+			sig, err = t.Sign(r.Context(), kname, key.version, a, input)
+		}
+		if err != nil && errors.Is(err, material.ErrKeyFault) {
+			// a version retired in Transit since the list was read: read again - no longer listed, the one 422
+			if again, _, rerr := s.signKeys(r.Context(), full, parsed, a, true); rerr == nil &&
+				!slices.ContainsFunc(again, func(k signKey) bool { return k.pub.Fingerprint == key.pub.Fingerprint && k.version > 0 }) {
+				refuseInput("the key is no longer one Transit signs with")
+				return
 			}
-			problem(w, ref.status, ref.kind, ref.detail)
+		}
+		if err != nil {
+			s.signFailed(w, o, full.Name, err)
 			return
 		}
-	case parsed.Mount != "":
+	case inTransit:
 		refuseInput("the key is not in Transit now")
 		return
 	default:
@@ -663,6 +808,15 @@ func (s *Server) mintSign(w http.ResponseWriter, r *http.Request, o *observation
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, out)
+}
+
+// signFailed answers a key store's failure at a sign, the outcome audited.
+func (s *Server) signFailed(w http.ResponseWriter, o *observation, secret string, err error) {
+	ref := s.signRefusal(secret, err)
+	if ref.status == http.StatusForbidden {
+		o.outcome = "refused"
+	}
+	problem(w, ref.status, ref.kind, ref.detail)
 }
 
 // keyText is a fingerprint's form: 64 hex digits.
@@ -741,7 +895,7 @@ func (s *Server) adminSigning(w http.ResponseWriter, r *http.Request) {
 			out = append(out, v)
 			continue
 		}
-		keys, err := s.signKeys(r.Context(), sec, ref, a, false)
+		keys, _, err := s.signKeys(r.Context(), sec, ref, a, false)
 		if err != nil {
 			v.Error = s.signRefusal(sec.Name, err).detail
 		}

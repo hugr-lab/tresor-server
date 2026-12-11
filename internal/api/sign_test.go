@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/hugr-lab/tresor-server/internal/audit"
 	"github.com/hugr-lab/tresor-server/internal/sign"
+	"github.com/hugr-lab/tresor-server/internal/state"
 	"github.com/hugr-lab/tresor-server/internal/vault"
 	"github.com/hugr-lab/tresor-server/internal/vault/vaulttest"
 )
@@ -434,5 +436,186 @@ func TestSignConsoleView(t *testing.T) {
 	}
 	if r := f.do("GET", "/admin/v1/signing", f.alice, ""); r.status != 403 {
 		t.Fatalf("not an administrator: %s", r.brief())
+	}
+}
+
+// review findings, in the sealed store: a caller who may not write spends nothing and learns nothing; a comment
+// keeps the key; a generate secret with no key is 500, never public_keys empty; the guard keeps the key a
+// concurrent create made
+func TestSignReviewSealed(t *testing.T) {
+	f := newFixture(t, "")
+	// carol (no verbs) and alice (use): 403 before any key is made or any record read - the same answer as for a
+	// name that does not exist
+	for name, token := range map[string]string{"carol": f.carol, "alice": f.alice} {
+		r := f.do("PUT", "/v1/secrets/new", token, signSecret("rsa-4096-pss-sha512", sign.GenerateRef, ""))
+		if r.status != 403 {
+			t.Fatalf("%s: %s", name, r.brief())
+		}
+	}
+	f.do("PUT", "/v1/secrets/x", f.admin, `{"type":"plain","params":{"note":"y"}}`)
+	missing := f.do("PUT", "/v1/secrets/absent", f.carol, signSecret("ed25519", "mint+sign://key/x", `,"public_keys":{"type":"VARCHAR[]","value":["AAAA"]}`))
+	present := f.do("PUT", "/v1/secrets/x", f.carol, signSecret("ed25519", "mint+sign://key/x", `,"public_keys":{"type":"VARCHAR[]","value":["AAAA"]}`))
+	if missing.status != 403 || present.status != 403 || string(missing.body) != strings.ReplaceAll(string(present.body), `\"x\"`, `\"absent\"`) {
+		t.Fatalf("an existence oracle: %s / %s", missing.body, present.body)
+	}
+	// a comment, a grant: the key stays
+	f.do("PUT", "/v1/secrets/k", f.admin, signSecret("ed25519", sign.GenerateRef, ""))
+	f.do("PUT", "/v1/secrets/k/grants/a", f.admin, `{"principal":"role:analysts","verbs":["use"]}`)
+	a, _ := sign.Lookup("ed25519")
+	first := publicKeysOf(t, f, "k", f.alice, a)[0].Fingerprint
+	if r := f.do("PATCH", "/v1/secrets/k", f.admin, `{"comment":"release key"}`); r.status != 200 {
+		t.Fatal(r.brief())
+	}
+	if got := publicKeysOf(t, f, "k", f.alice, a)[0].Fingerprint; got != first {
+		t.Fatal("a comment changed the key")
+	}
+	// signature params plain only
+	if r := f.do("PUT", "/v1/secrets/ctx", f.admin, signSecret("ml-dsa-44", sign.GenerateRef, `,"signature_context":"mint+claim://sub"`)); r.status != 422 {
+		t.Fatalf("a generated context: %s", r.brief())
+	}
+	// a generate secret holding no key (a row as no write of this service leaves it): 500, never an empty list
+	if _, err := f.srv.store.Update(context.Background(), "keyless", func(*state.Secret) (*state.Secret, error) {
+		return &state.Secret{Name: "keyless", Type: "release_signing", Version: 1, Dynamic: true,
+			Params: map[string]json.RawMessage{"algorithm": json.RawMessage(`"ed25519"`), "sign": json.RawMessage(`"mint+sign://generate"`)},
+			Grants: []state.Grant{{ID: "a", Principal: "role:analysts", Verbs: []string{"use"}}}}, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if r := f.do("GET", "/v1/secrets/keyless", f.alice, ""); r.status != 500 {
+		t.Fatalf("material of a keyless generate: %s", r.brief())
+	}
+	// a replace with generate over it makes a key (no key: never taken for keys made outside)
+	if r := f.do("PUT", "/v1/secrets/keyless", f.admin, signSecret("ed25519", sign.GenerateRef, "")); r.status != 200 {
+		t.Fatalf("generate over a keyless secret: %s", r.brief())
+	}
+	// the guard: a key made by another write since - an unconditional write keeps it, a conditional one 412
+	theirs := sign.Made{Store: "sealed", Private: []byte{1}}
+	mine := sign.Made{Store: "sealed", Private: []byte{2}}
+	plan := &signPlan{param: "sign", alg: a, generate: true}
+	current := &state.Secret{Params: map[string]json.RawMessage{"algorithm": json.RawMessage(`"ed25519"`),
+		"sign": json.RawMessage(`"mint+sign://generate"`)}, Hidden: theirs.Hidden()}
+	next := &state.Secret{Hidden: mine.Hidden()}
+	if err := (&signWrite{plan: plan, made: &mine}).guard(current, next); err != nil {
+		t.Fatal(err)
+	}
+	if m, _ := sign.MadeOf(next.Hidden); string(m.Private) != string(theirs.Private) {
+		t.Fatal("an unconditional write did not keep the key made since")
+	}
+	if err := (&signWrite{plan: plan, made: &mine, ifNoneMatch: "*"}).guard(current, &state.Secret{}); err != errPrecondition {
+		t.Fatalf("a conditional write: %v", err)
+	}
+	// no key in hand (a create-if-absent that found the secret, gone since): 412, never a secret with no key
+	if err := (&signWrite{plan: plan}).guard(nil, &state.Secret{}); err != errPrecondition {
+		t.Fatalf("no key in hand: %v", err)
+	}
+}
+
+// review findings in Transit: a refused write leaves the key's rotation and makes no key; a key made outside is
+// signed with by fingerprint within the allowlist as configured now; without the connection, 500 - never a panic
+func TestSignReviewTransit(t *testing.T) {
+	for _, s := range vaulttest.Servers(t) {
+		t.Run(s.Name, func(t *testing.T) {
+			mount := s.Mount(t, "transit")
+			c, err := vault.New(vault.Config{Address: s.Address, Auth: vault.Auth{Method: "token_file", TokenFile: s.TokenFile(t)}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			f := newFixtureConfig(t, "", true, `vault: {address: `+s.Address+`, auth: {method: token_file, token_file: `+s.TokenFile(t)+`}}
+sign: {keys: transit, transit: {mount: `+mount+`, allow: [{mount: `+mount+`, prefixes: [ops-]}]}}
+`, WithSignTransit(c))
+			keyCount := func() int {
+				req, _ := http.NewRequest("LIST", s.Address+"/v1/"+mount+"/keys", nil)
+				req.Header.Set("X-Vault-Token", s.Token)
+				res, err := http.DefaultClient.Do(req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer res.Body.Close()
+				var out struct {
+					Data struct {
+						Keys []string `json:"keys"`
+					} `json:"data"`
+				}
+				_ = json.NewDecoder(res.Body).Decode(&out)
+				return len(out.Data.Keys)
+			}
+			period := func(key string) int64 {
+				var cfg struct {
+					Data struct {
+						Period int64 `json:"auto_rotate_period"`
+					} `json:"data"`
+				}
+				s.Call(t, "GET", mount+"/keys/"+key, nil, &cfg)
+				return cfg.Data.Period
+			}
+			// no verbs, or use only: no key made, no rotation touched
+			if r := f.do("PUT", "/v1/secrets/new", f.carol, signSecret("ed25519", sign.GenerateRef, "")); r.status != 403 || keyCount() != 0 {
+				t.Fatalf("carol's create: %s, %d keys", r.brief(), keyCount())
+			}
+			f.do("PUT", "/v1/secrets/t", f.admin, signSecret("ecdsa-p256-sha256", sign.GenerateRef, `,"rotation_period":"30d"`))
+			f.do("PUT", "/v1/secrets/t/grants/a", f.admin, `{"principal":"role:analysts","verbs":["use"]}`)
+			var list struct {
+				Data struct {
+					Keys []string `json:"keys"`
+				} `json:"data"`
+			}
+			s.Call(t, "LIST", mount+"/keys", nil, &list)
+			made := list.Data.Keys[0]
+			for name, token := range map[string]string{"carol": f.carol, "alice": f.alice} {
+				if r := f.do("PUT", "/v1/secrets/t", token, signSecret("ecdsa-p256-sha256", sign.GenerateRef, `,"rotation_period":"1h"`)); r.status != 403 {
+					t.Fatalf("%s: %s", name, r.brief())
+				}
+			}
+			// an administrator's replace refused (another algorithm), or stale (If-Match): the rotation stays
+			if r := f.do("PUT", "/v1/secrets/t", f.admin, signSecret("ed25519", sign.GenerateRef, `,"rotation_period":"2h"`)); r.status != 422 {
+				t.Fatal(r.brief())
+			}
+			if r := f.do("PUT", "/v1/secrets/t", f.admin, signSecret("ecdsa-p256-sha256", sign.GenerateRef, `,"rotation_period":"2h"`), "If-Match", `"1"`); r.status != 412 {
+				t.Fatal(r.brief())
+			}
+			if p := period(made); p != 30*24*3600 {
+				t.Fatalf("the rotation after refused writes: %d", p)
+			}
+			// a key made outside, within sign.transit.allow; the service's own prefix never
+			s.Call(t, "POST", mount+"/keys/ops-release", map[string]any{"type": "ecdsa-p256"}, nil)
+			a, _ := sign.Lookup("ecdsa-p256-sha256")
+			vs, err := sign.Transit{V: c, Mount: mount}.Versions(context.Background(), "ops-release", a)
+			if err != nil {
+				t.Fatal(err)
+			}
+			one, _ := json.Marshal(map[string]any{"type": "VARCHAR[]", "value": []string{base64.StdEncoding.EncodeToString(vs[0].Public.DER)}})
+			if r := f.do("PUT", "/v1/secrets/own", f.admin, signSecret("ecdsa-p256-sha256", "mint+sign://transit/"+mount+"/"+made, `,"public_keys":`+string(one))); r.status != 422 {
+				t.Fatalf("a reference to a key the service made: %s", r.brief())
+			}
+			if r := f.do("PUT", "/v1/secrets/o", f.admin, signSecret("ecdsa-p256-sha256", "mint+sign://transit/"+mount+"/ops-release", `,"public_keys":`+string(one))); r.status != 201 {
+				t.Fatal(r.brief())
+			}
+			f.do("PUT", "/v1/secrets/o/grants/a", f.admin, `{"principal":"role:analysts","verbs":["use"]}`)
+			d := hashOf(crypto.SHA256, []byte("x"))
+			r := f.do("POST", "/v1/secrets/o/mint", f.alice, mintSignBody(d, vs[0].Public.Fingerprint))
+			if r.status != 200 {
+				t.Fatal(r.brief())
+			}
+			sig, _ := base64.StdEncoding.DecodeString(r.json(t)["value"].(string))
+			if err := sign.Verify(a, vs[0].Public, d, sig, ""); err != nil {
+				t.Fatal(err)
+			}
+			// the allowlist narrowed: never resolved outside it
+			f.srv.cfg.Sign.Transit.Allow = nil
+			if r := f.do("POST", "/v1/secrets/o/mint", f.alice, mintSignBody(d, vs[0].Public.Fingerprint)); r.status != 500 {
+				t.Fatalf("outside the allowlist now: %s", r.brief())
+			}
+			// the connection gone: 500 on a read and a mint; a delete answers, and says the key is left
+			f.srv.signVault = nil
+			if r := f.do("GET", "/v1/secrets/t", f.alice, ""); r.status != 500 {
+				t.Fatalf("material without Transit: %s", r.brief())
+			}
+			if r := f.do("POST", "/v1/secrets/t/mint", f.alice, mintSignBody(d, "")); r.status != 500 {
+				t.Fatalf("a mint without Transit: %s", r.brief())
+			}
+			if r := f.do("DELETE", "/v1/secrets/t", f.admin, ""); r.status != 204 || !strings.Contains(f.logs.String(), made) {
+				t.Fatalf("a delete without Transit: %s\n%s", r.brief(), f.logs)
+			}
+		})
 	}
 }

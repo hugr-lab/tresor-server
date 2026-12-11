@@ -127,6 +127,17 @@ No buttons: rotation is Vault's, or a new secret.
 
 ## Enforcement & security
 
+- **Authorized first.** A write whose checks read other entries or a key store (a key record, a Transit key, a key
+  to make) is authorized before them: a caller who may not write it learns nothing of them and spends nothing of the
+  stores (the same 403 for a name it cannot see as for a missing one). The compare-and-set decides again.
+- **The stores follow what was stored.** A key is made, and a changed `rotation_period` applied, before the secret
+  is stored; after the write the secret is read again, and a Transit key it does not hold is deleted, a rotation it
+  does not hold set back. A secret that does not read then keeps both, logged - a write may have committed and failed
+  to say so. A rotation change is checked against the secret (its algorithm, its reference, `If-Match`) first.
+- **Within the configuration at every use.** A Transit key made outside is used only within `sign.transit.allow` as
+  configured now; a made key only in `sign.transit`'s mount and prefix. Without the Vault connection: 500, never a
+  panic.
+
 - **Never a private half out**: no route serves one, and no log or error names a key's bytes, an input or a
   signature. Keys made in Transit are non-exportable.
 - **Verify before answering**, always (protocol); the sealed store's private key is checked against its public

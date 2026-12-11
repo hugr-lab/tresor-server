@@ -52,6 +52,10 @@ func TransitType(a Algorithm) (string, bool) {
 
 func (t Transit) keyPath(name string) string { return t.Mount + "/keys/" + name }
 
+// errNotConnected: no Vault connection (sign.keys moved off transit, a key made there still referenced) - an
+// operator's, never a panic.
+var errNotConnected = fmt.Errorf("%w: Transit is not connected (sign.keys, sign.transit)", material.ErrKeyFault)
+
 // classify is a Vault error as a key source's failure.
 func classify(err error) error {
 	var ve *vault.Error
@@ -72,6 +76,9 @@ func classify(err error) error {
 
 // Create makes a key for the algorithm, non-exportable, with its own rotation when rotation is set.
 func (t Transit) Create(ctx context.Context, name string, a Algorithm, rotation string) error {
+	if t.V == nil {
+		return errNotConnected
+	}
 	typ, ok := TransitType(a)
 	if !ok {
 		return ErrKeyType
@@ -93,6 +100,9 @@ func (t Transit) Create(ctx context.Context, name string, a Algorithm, rotation 
 
 // SetRotation sets (or, "0", turns off) the key's own rotation.
 func (t Transit) SetRotation(ctx context.Context, name, rotation string) error {
+	if t.V == nil {
+		return errNotConnected
+	}
 	if rotation == "" {
 		rotation = "0"
 	}
@@ -107,6 +117,9 @@ func (t Transit) SetRotation(ctx context.Context, name, rotation string) error {
 // Delete deletes the key: deletion allowed first, as Transit asks. One already gone is no error (Transit answers
 // a config of a missing key 400, so it is looked up first).
 func (t Transit) Delete(ctx context.Context, name string) error {
+	if t.V == nil {
+		return errNotConnected
+	}
 	var ve *vault.Error
 	if err := t.V.Do(ctx, http.MethodGet, t.keyPath(name), nil, nil); err != nil {
 		if errors.As(err, &ve) && ve.Status == http.StatusNotFound {
@@ -133,6 +146,9 @@ type Version struct {
 // Versions are the key's versions Transit still signs with (at or above min_encryption_version and
 // min_decryption_version), each with its public half checked against the algorithm - oldest first.
 func (t Transit) Versions(ctx context.Context, name string, a Algorithm) ([]Version, error) {
+	if t.V == nil {
+		return nil, errNotConnected
+	}
 	var out struct {
 		Data struct {
 			Type                 string `json:"type"`
@@ -204,6 +220,9 @@ func transitHash(h crypto.Hash) string {
 
 // Sign signs input with exactly that version: a digest prehashed, or Ed25519's message.
 func (t Transit) Sign(ctx context.Context, name string, version int, a Algorithm, input []byte) ([]byte, error) {
+	if t.V == nil {
+		return nil, errNotConnected
+	}
 	body := map[string]any{"input": base64.StdEncoding.EncodeToString(input), "key_version": version}
 	switch a.Kind {
 	case KindRSAPKCS1:
