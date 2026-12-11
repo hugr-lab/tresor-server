@@ -109,7 +109,7 @@ sign:
 | `rsa-{2048,3072,4096}-pkcs1v15-sha256/384/512`, `rsa-{2048,3072,4096}-pss-sha256/384/512` | yes | yes: `rsa-2048/3072/4096`, prehashed; PSS with `salt_length=hash` |
 | `ecdsa-p256-sha256`, `ecdsa-p384-sha384` | yes (ASN.1 DER) | yes: `ecdsa-p256/p384`, `marshaling_algorithm=asn1` |
 | `ed25519` | yes | yes: `ed25519` (pure) |
-| `ml-dsa-44/65/87` | yes: `crypto/mldsa`, with `signature_context` | where the store makes such keys: Vault Enterprise has them; OpenBao to be checked. A store that refuses the key type is `422` at the write |
+| `ml-dsa-44/65/87` | yes: `crypto/mldsa`, with `signature_context` | Vault Enterprise only (`type: ml-dsa`, `parameter_set: 44/65/87`; checked 2026-12-11: community Vault 2.1.1 answers "only available in enterprise", OpenBao 2.4.1 "unknown key type"): their refusal is `422` at the write. A `signature_context` with Transit is `422` until checked against Enterprise |
 | `hash-ml-dsa-*`, `slh-dsa-*`, `hash-slh-dsa-*` | no (the owner: no SLH-DSA of our own in Go; neither is in Go's standard library) | no |
 
 "No" is `422 invalid_secret` at the write, as specs/060 allows. Keys made outside follow the same table: a key

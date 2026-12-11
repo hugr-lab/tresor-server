@@ -51,6 +51,9 @@ type Config struct {
 	Dynamic Dynamic `yaml:"dynamic"`
 	// Mint is for operations (spec 039; tresor specs/048): POST /v1/secrets/{name}/mint.
 	Mint Mint `yaml:"mint"`
+	// Sign is spec 045's (tresor specs/060): where the service makes a sign secret's key (mint+sign://generate),
+	// and which Transit keys made outside a secret may sign with.
+	Sign Sign `yaml:"sign"`
 	// Store is the reference server's encrypted file: kept only to refuse a config that still has it (an
 	// empty `store:` too: see load)
 	Store any `yaml:"store"`
@@ -188,6 +191,92 @@ func (m Mint) validate() error {
 	}
 	if m.CacheTTL != nil && (*m.CacheTTL < 0 || *m.CacheTTL > time.Hour) {
 		return errors.New("mint.cache_ttl is 0 (none) to 1h (unset: 5m)")
+	}
+	return nil
+}
+
+// Sign is where the service keeps the keys it makes for sign secrets (spec 045), and the Transit keys made outside
+// that a secret may reference.
+type Sign struct {
+	// Keys: sealed (the default) - its own store, sealed under the KEK; transit - Vault/OpenBao Transit, through
+	// the vault: connection. Neither a writer nor a secret names it (tresor specs/060).
+	Keys    string      `yaml:"keys"`
+	Transit SignTransit `yaml:"transit"`
+}
+
+// SignTransit is Transit for signing keys: the mount and the name prefix of the keys the service makes there (its
+// Vault policy grants that prefix), and the keys made outside a secret may reference (mint+sign://transit/...).
+type SignTransit struct {
+	Mount  string           `yaml:"mount"`  // default transit
+	Prefix string           `yaml:"prefix"` // default tresor-sign-
+	Allow  []SignTransitKey `yaml:"allow"`
+}
+
+// SignTransitKey admits keys made outside: a mount, and name prefixes (none: every key of the mount).
+type SignTransitKey struct {
+	Mount    string   `yaml:"mount"`
+	Prefixes []string `yaml:"prefixes"`
+}
+
+// The kinds of sign.keys.
+const (
+	SignKeysSealed  = "sealed"
+	SignKeysTransit = "transit"
+)
+
+// KeysOr is sign.keys, or sealed.
+func (s Sign) KeysOr() string {
+	if s.Keys == "" {
+		return SignKeysSealed
+	}
+	return s.Keys
+}
+
+// MountOr is sign.transit.mount, or transit.
+func (t SignTransit) MountOr() string {
+	if t.Mount == "" {
+		return "transit"
+	}
+	return t.Mount
+}
+
+// PrefixOr is sign.transit.prefix, or tresor-sign-.
+func (t SignTransit) PrefixOr() string {
+	if t.Prefix == "" {
+		return "tresor-sign-"
+	}
+	return t.Prefix
+}
+
+// transitName is a Transit mount's or key's name: a path segment.
+var transitName = regexp.MustCompile(`^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,127}$`)
+
+func (c *Config) validateSign() error {
+	s := c.Sign
+	switch s.KeysOr() {
+	case SignKeysSealed, SignKeysTransit:
+	default:
+		return errors.New("sign.keys is sealed (the default) or transit")
+	}
+	usesTransit := s.KeysOr() == SignKeysTransit || len(s.Transit.Allow) > 0
+	if usesTransit && c.Vault.Address == "" {
+		return errors.New("sign: Transit needs the vault: connection (vault.address)")
+	}
+	if !transitName.MatchString(s.Transit.MountOr()) || s.Transit.MountOr() == ".." {
+		return errors.New("sign.transit.mount is a Transit mount's name")
+	}
+	if p := s.Transit.PrefixOr(); !transitName.MatchString(p) || strings.HasSuffix(p, ".") {
+		return errors.New("sign.transit.prefix is the start of a Transit key's name")
+	}
+	for i, a := range s.Transit.Allow {
+		if !transitName.MatchString(a.Mount) || a.Mount == ".." {
+			return fmt.Errorf("sign.transit.allow[%d].mount is a Transit mount's name", i)
+		}
+		for _, p := range a.Prefixes {
+			if p == "" || !transitName.MatchString(p) {
+				return fmt.Errorf("sign.transit.allow[%d].prefixes: %q is not the start of a Transit key's name", i, p)
+			}
+		}
 	}
 	return nil
 }
@@ -1038,6 +1127,9 @@ func (c *Config) validate() error {
 		return err
 	}
 	if err := c.Mint.validate(); err != nil {
+		return err
+	}
+	if err := c.validateSign(); err != nil {
 		return err
 	}
 	for _, h := range c.Dynamic.LoginHosts {
