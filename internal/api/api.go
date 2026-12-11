@@ -71,7 +71,8 @@ type Server struct {
 // New wires a server; the verifier and the store are the caller's. It reads the store once, to report
 // grants from before specs/009.
 func New(ctx context.Context, cfg *config.Config, verifier *auth.Verifier, st state.Store, log *slog.Logger, opts ...Option) (*Server, error) {
-	s := &Server{cfg: cfg, policy: policy.New(cfg.Policy), verifier: verifier, store: st, log: log, now: time.Now}
+	// the service's own params (spec 045: a sign secret's key) are out of Params on every read: never served
+	s := &Server{cfg: cfg, policy: policy.New(cfg.Policy), verifier: verifier, store: state.Hiding(st), log: log, now: time.Now}
 	for _, o := range opts {
 		o(s)
 	}
@@ -695,6 +696,9 @@ func validParams(params map[string]json.RawMessage, redact []string) error {
 	for key, raw := range params {
 		if key == "" {
 			return errors.New("an empty parameter name")
+		}
+		if strings.IndexFunc(key, unicode.IsControl) >= 0 { // the service's own params begin with one (spec 045)
+			return errors.New("a parameter name holds a control character")
 		}
 		if strings.TrimSpace(string(raw)) == "null" {
 			return fmt.Errorf("parameter %q is null", key)
