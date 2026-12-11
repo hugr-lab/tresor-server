@@ -6,7 +6,7 @@ import { Secrets } from './screens/Secrets'
 import { SecretDetail } from './screens/SecretDetail'
 import { SecretEditor } from './screens/SecretEditor'
 import { VariableEditor, Variables } from './screens/Variables'
-import { Access, RefsCheck, Service } from './screens/Admin'
+import { Access, RefsCheck, Service, SigningKeys } from './screens/Admin'
 
 function Framed() {
   const { secrets, variables } = useLists()
@@ -23,6 +23,7 @@ function Framed() {
         <Route path="/variables/:name/edit" element={<VariableEditor mode="replace" />} />
         <Route path="/access" element={<Access />} />
         <Route path="/refs" element={<RefsCheck />} />
+        <Route path="/signing" element={<SigningKeys />} />
         <Route path="/service" element={<Service />} />
         <Route path="*" element={<Navigate to="/secrets" replace />} />
       </Routes>

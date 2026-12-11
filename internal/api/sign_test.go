@@ -188,7 +188,7 @@ func TestSignWrites(t *testing.T) {
 	for name, body := range map[string]string{
 		"another algorithm": signSecret("ed25519", sign.GenerateRef, ""),
 		"drops generate":    `{"type":"release_signing","params":{"algorithm":"ecdsa-p256-sha256"}}`,
-		"keys made outside": signSecret("ecdsa-p256-sha256", "mint+sign://key/r", `,"public_keys":["AAAA"]`),
+		"keys made outside": signSecret("ecdsa-p256-sha256", "mint+sign://key/r", `,"public_keys":{"type":"VARCHAR[]","value":["AAAA"]}`),
 		"public_keys":       signSecret("ecdsa-p256-sha256", sign.GenerateRef, `,"public_keys":{"type":"VARCHAR[]","value":["AAAA"]}`),
 	} {
 		if r := f.do("PUT", "/v1/secrets/k", f.admin, body); r.status != 422 {
@@ -396,5 +396,43 @@ sign: {keys: transit, transit: {mount: `+mount+`}}
 				t.Fatalf("a key left by a write not stored: %v", left)
 			}
 		})
+	}
+}
+
+// the console's Keys view: every sign secret, where its keys are, their public halves - never a private one; for
+// administrators only
+func TestSignConsoleView(t *testing.T) {
+	f := newFixtureConfig(t, "", true, "", WithConsole(Console{UI: http.NotFoundHandler()}))
+	f.do("PUT", "/v1/secrets/made", f.admin, signSecret("ed25519", sign.GenerateRef, ""))
+	f.do("PUT", "/v1/secrets/plain", f.admin, `{"type":"x","params":{"note":"y"}}`)
+	k, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	p8, _ := x509.MarshalPKCS8PrivateKey(k)
+	pemText, _ := json.Marshal(string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: p8})))
+	f.do("PUT", "/v1/secrets/rec", f.admin, `{"type":"tresor_signing_key","params":{"keys":`+string(pemText)+`}}`)
+	der, _ := x509.MarshalPKIXPublicKey(&k.PublicKey)
+	list, _ := json.Marshal(map[string]any{"type": "VARCHAR[]", "value": []string{base64.StdEncoding.EncodeToString(der)}})
+	if r := f.do("PUT", "/v1/secrets/outside", f.admin, signSecret("ecdsa-p256-sha256", "mint+sign://key/rec", `,"public_keys":`+string(list))); r.status != 201 {
+		t.Fatal(r.brief())
+	}
+	r := f.do("GET", "/admin/v1/signing", f.admin, "")
+	if r.status != 200 {
+		t.Fatal(r.brief())
+	}
+	var view struct {
+		Secrets []signingView `json:"secrets"`
+	}
+	if err := json.Unmarshal(r.body, &view); err != nil {
+		t.Fatal(err)
+	}
+	if len(view.Secrets) != 2 || view.Secrets[0].Name != "made" || view.Secrets[0].Store != "sealed" ||
+		len(view.Secrets[0].Keys) != 1 || view.Secrets[1].Store != "record" || view.Secrets[1].Where != "rec" ||
+		view.Secrets[1].Keys[0].Held == nil || !*view.Secrets[1].Keys[0].Held {
+		t.Fatalf("%s", r.body)
+	}
+	if strings.Contains(string(r.body), "PRIVATE") || strings.Contains(string(r.body), "private") {
+		t.Fatal("a private half in the view")
+	}
+	if r := f.do("GET", "/admin/v1/signing", f.alice, ""); r.status != 403 {
+		t.Fatalf("not an administrator: %s", r.brief())
 	}
 }

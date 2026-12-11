@@ -68,6 +68,7 @@ func (s *Server) consoleRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /admin/v1/grants", s.authed(s.admin(s.adminGrants)))
 	mux.HandleFunc("POST /admin/v1/refs-check", s.authed(s.admin(s.adminRefsCheck)))
 	mux.HandleFunc("GET /admin/v1/logins", s.authed(s.admin(s.adminLogins)))
+	mux.HandleFunc("GET /admin/v1/signing", s.authed(s.admin(s.adminSigning)))
 }
 
 // admin lets administrators through, calling directly: never a server acting for one (a delegation grant).

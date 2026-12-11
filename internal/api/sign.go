@@ -673,3 +673,87 @@ func keyText(k string) bool {
 	_, err := hex.DecodeString(k)
 	return err == nil
 }
+
+// --- the console ------------------------------------------------------------------------------------------------
+
+// signingView is a sign secret as the console's Keys view shows it (spec 045): where its keys are and their public
+// halves - never a private one. Read-only: a rotation is the store's own, or a new secret.
+type signingView struct {
+	Name      string           `json:"name"`
+	Type      string           `json:"type"`
+	Algorithm string           `json:"algorithm"`
+	Store     string           `json:"store"` // sealed, transit (made by the service); record, transit-outside
+	Where     string           `json:"where,omitempty"`
+	Rotation  string           `json:"rotation_period,omitempty"`
+	Keys      []signingKeyView `json:"keys"`
+	Error     string           `json:"error,omitempty"`
+}
+
+type signingKeyView struct {
+	Key       string `json:"key"`
+	PublicKey string `json:"public_key"`
+	Version   int    `json:"version,omitempty"`
+	Held      *bool  `json:"held,omitempty"` // a key record's: whether it holds the private half
+}
+
+// adminSigning is GET /admin/v1/signing: every sign secret and its keys, read now.
+func (s *Server) adminSigning(w http.ResponseWriter, r *http.Request) {
+	list, err := s.store.List(r.Context())
+	if err != nil {
+		s.unavailable(w, "read", "", err)
+		return
+	}
+	out := []signingView{}
+	for _, d := range list {
+		if neverServed(d) {
+			continue
+		}
+		sec, err := s.store.Get(r.Context(), d.Name)
+		if err != nil {
+			continue // gone meanwhile, or not opening: the secrets list says so
+		}
+		ops := sign.Operations(sec.Params)
+		if len(ops) != 1 {
+			continue
+		}
+		v := signingView{Name: sec.Name, Type: sec.Type}
+		var ref sign.Ref
+		for _, text := range ops {
+			ref, _ = sign.ParseRef(text)
+		}
+		v.Algorithm, _ = sign.Text(sec.Params, sign.ParamAlgorithm)
+		v.Rotation, _ = sign.Text(sec.Params, sign.ParamRotation)
+		switch {
+		case ref.Generate:
+			m, _ := sign.MadeOf(sec.Hidden)
+			v.Store = m.Store
+			if m.Store == "transit" {
+				v.Where = m.Mount + "/" + m.Name
+			}
+		case ref.Record != "":
+			v.Store, v.Where = "record", ref.Record
+		default:
+			v.Store, v.Where = "transit-outside", ref.Mount+"/"+ref.Key
+		}
+		a, ok := sign.Lookup(v.Algorithm)
+		if !ok {
+			v.Error = "an algorithm this version does not serve"
+			out = append(out, v)
+			continue
+		}
+		keys, err := s.signKeys(r.Context(), sec, ref, a, false)
+		if err != nil {
+			v.Error = s.signRefusal(sec.Name, err).detail
+		}
+		for _, k := range keys {
+			kv := signingKeyView{Key: "sha256:" + k.pub.Fingerprint, PublicKey: base64.StdEncoding.EncodeToString(k.pub.DER), Version: k.version}
+			if ref.Record != "" {
+				held := k.signer != nil
+				kv.Held = &held
+			}
+			v.Keys = append(v.Keys, kv)
+		}
+		out = append(out, v)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"secrets": out})
+}

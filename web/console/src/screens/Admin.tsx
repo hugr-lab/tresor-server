@@ -1,7 +1,7 @@
 // Access (grants by role and group), the references check, and the service as it runs.
 import { Fragment, useMemo, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
-import { Check, CheckCircle2, CircleAlert, Search, Users } from 'lucide-react'
+import { Check, CheckCircle2, CircleAlert, KeySquare, Search, Users } from 'lucide-react'
 import { useApp, useLoad } from '../context'
 import { useLists } from '../lists'
 import { route, seg } from '../lib/api'
@@ -364,6 +364,71 @@ export function Service() {
           <strong className="text-ink">May read</strong> — where references of this source may point (<span className="font-mono">material.*.allow</span>). A reference elsewhere is refused when written and when read: the service's own access to the vault is wider than what administrators may reach through it.
         </span>
       </section>
+    </>
+  )
+}
+
+interface SigningSecret {
+  name: string
+  type: string
+  algorithm: string
+  store: 'sealed' | 'transit' | 'record' | 'transit-outside'
+  where?: string
+  rotation_period?: string
+  keys?: { key: string; public_key: string; version?: number; held?: boolean }[]
+  error?: string
+}
+
+const storeText: Record<SigningSecret['store'], string> = {
+  sealed: 'made by the service, sealed in its store',
+  transit: 'made by the service in Transit',
+  record: 'a key record',
+  'transit-outside': 'a Transit key made outside',
+}
+
+/** spec 045: every sign secret, where its keys are and their public halves - read only: Transit rotates its own
+ * keys (rotation_period), and without Transit a new key is a new secret */
+export function SigningKeys() {
+  const { api } = useApp()
+  const view = useLoad(() => api.get<{ secrets: SigningSecret[] }>('/admin/v1/signing').then((r) => r.data.secrets), [api])
+  return (
+    <>
+      <PageTitle title="Signing keys">
+        <span className="pb-1 text-muted">
+          Secrets that sign (<span className="font-mono">mint+sign://</span>), and the keys each signs with now. Transit rotates the keys it holds
+          (<span className="font-mono">rotation_period</span>, or its operator); without Transit, a new key is a new secret.
+        </span>
+      </PageTitle>
+      {view.loading && <Skeleton rows={4} />}
+      {view.error != null && <ErrorState error={view.error} onRetry={view.reload} />}
+      {view.data && view.data.length === 0 && (
+        <Empty icon={<KeySquare size={28} aria-hidden />} title="No secret signs">
+          A secret signs when a parameter holds <span className="font-mono">mint+sign://generate</span>: the service makes its key.
+        </Empty>
+      )}
+      {view.data?.map((s) => (
+        <section key={s.name} className="card flex flex-col gap-3">
+          <div className="flex flex-wrap items-baseline gap-3">
+            <Link to={`/secrets/${encodeURIComponent(s.name)}`} className="font-mono text-[15px] font-semibold">{s.name}</Link>
+            <span className="chip bg-soft font-mono">{s.algorithm}</span>
+            <span className="text-[13px] text-muted">{storeText[s.store]}{s.where ? ` · ${s.where}` : ''}</span>
+            {s.rotation_period && <span className="chip bg-soft">rotates every {s.rotation_period}</span>}
+          </div>
+          {s.error && <span className="rounded-sm bg-danger-soft px-3 py-2 text-[13px] text-danger"><CircleAlert size={14} aria-hidden /> {s.error}</span>}
+          <ul className="m-0 flex list-none flex-col gap-2 p-0">
+            {(s.keys ?? []).map((k) => (
+              <li key={k.key} className="flex flex-col gap-1 rounded-md bg-soft px-3.5 py-2">
+                <span className="flex flex-wrap items-center gap-2">
+                  <span className="break-all font-mono text-[13px]">{k.key}</span>
+                  {k.version != null && k.version > 0 && <span className="text-[12px] text-muted">version {k.version}</span>}
+                  {k.held === false && <span className="text-[12px] font-semibold text-danger">the key record does not hold its private half</span>}
+                </span>
+                <span className="break-all font-mono text-[11px] text-muted">{k.public_key}</span>
+              </li>
+            ))}
+          </ul>
+        </section>
+      ))}
     </>
   )
 }
