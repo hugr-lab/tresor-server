@@ -1,6 +1,6 @@
 # Spec 044: seeded secrets in the deployment recipes
 
-- **Status**: accepted (the owner, 2026-12-11)
+- **Status**: implemented (#133; released in 0.11.0)
 - **Date**: 2026-12-11
 - **Author**: tresor-server
 - **Asked by**: hugr-platform spec 021 (draft): a protected extension source's credentials, as an `http` secret its

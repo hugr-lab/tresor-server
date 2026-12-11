@@ -1,6 +1,6 @@
 # Spec 045: sign - signatures by keys the service holds, and keys it makes
 
-- **Status**: accepted (the owner, 2026-12-11)
+- **Status**: implemented (#135; released in 0.11.0)
 - **Date**: 2026-12-11
 - **Author**: tresor-server
 - **With**: tresor specs/060 (#118, main 7a3c263; the RSA size in the name, #119, main 55300ea): protocol.md
