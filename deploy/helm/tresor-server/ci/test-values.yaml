@@ -1,6 +1,14 @@
-# What `helm lint` and the kubeconform check render with: an issuer, a local KEK.
+# What `helm lint` and the kubeconform check render with: an issuer, a local KEK; the seed (spec 044) through the
+# cluster's issuer.
 localKEK: {secretName: kek}
 config:
   issuers:
     - {issuer: https://idp.example.com/realms/t, audience: duckdb-secrets}
+    - {issuer: https://kubernetes.default.svc.cluster.local, audience: duckdb-secrets, service: {claim: kubernetes.io, client_claim: sub}}
   policy: {admins: [role:secrets_admin]}
+seed:
+  enabled: true
+  issuer: https://kubernetes.default.svc.cluster.local
+  deleteHandoffs: true
+  secrets:
+    - {name: ext_source, type: http, handoff: ext-source, types: {extra_http_headers: "MAP(VARCHAR, VARCHAR)"}, grants: [role:extension-sources]}

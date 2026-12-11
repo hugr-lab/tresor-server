@@ -21,6 +21,7 @@ tresor-server [rewrap | refs | mac | reseal] [flags] [-config <file>]
 | `refs` | lists the stored references the configuration would not admit; `-resolve` reads each one too ([Operations](../operations.md#checking-references)) |
 | `mac` | SQL stores: gives every row with no MAC, or a stale one, a MAC - once, for a database from before 0.2 ([Upgrading](upgrading.md)) |
 | `reseal` | moves every row to the active data key; `-rotate` makes a new active one first; `-retire` then deletes the data keys nothing uses ([Data keys](data-keys.md)) |
+| `seed` | writes seeded secrets through the service's API, as a client ([below](#seed)) |
 
 - The configuration comes from `-config <file>`, then `TRESOR_CONFIG`, then the `TRESOR_*` variables, as the
   service's ([Configuration](../configuration.md)). The command comes first: `tresor-server -config x rewrap` is a
@@ -38,6 +39,37 @@ tresor-server [rewrap | refs | mac | reseal] [flags] [-config <file>]
 | `1` | an error: the log says what (a row or data key named, the store or the KEK unreachable) |
 | `2` | a usage error: an unknown command or flag |
 | `3` | `refs`: findings |
+
+## `seed`
+
+Secrets seeded at a deploy (spec 044). Unlike the others, `seed` is a client of the service's API: it holds no
+KEK, opens no store and reads no configuration. It runs with an administrator of every secret's token, and every
+write passes the policy and the audit as that identity.
+
+```
+tresor-server seed [flags]
+```
+
+| Flag | |
+| --- | --- |
+| `-url` | the service's URL, with its base path |
+| `-token-file` | a bearer token, read at each request (a projected token is renewed on disk) |
+| `-file` | the seed file: `secrets: [{name, type, provider, scope, params, comment, handoff, types, redactKeys, grants}]` |
+| `-handoffs` | `kubernetes`: Secrets of `-namespace` (the pod's own), through the Kubernetes API; a directory: `<dir>/<handoff>/<key>`, a file per key (a mounted Secret's layout) |
+| `-delete-handoffs` | drop each hand-off once its secret exists |
+| `-ca-file` | certificates trusted for the service, besides the system's |
+| `-wait` | how long the service may take to answer at the start (`5m`) |
+
+For each secret, in order: the hand-off read (absent: skipped); `PUT` with `If-None-Match: *` (`412`: it exists,
+left as it is); its `seed:` grants made what the file lists; the hand-off dropped with `-delete-handoffs`. A failed
+secret does not stop the others; the run then exits `1`, naming each.
+
+- **Kubernetes**: the chart's `seed` values ([Kubernetes](../kubernetes.md#seeded-secrets)).
+- **Docker, a VM**: by hand, with an administrator's token from your identity provider, the hand-offs as files:
+
+  ```sh
+  tresor-server seed -url https://tresor.example.com -token-file ./admin.token -file seed.yaml -handoffs ./handoffs -delete-handoffs
+  ```
 
 ## Kubernetes (the chart)
 

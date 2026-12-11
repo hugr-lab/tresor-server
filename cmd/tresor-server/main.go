@@ -98,6 +98,8 @@ func main() {
 		run = func(configPath string, log *slog.Logger) error {
 			return reseal(configPath, inv.rotate, inv.retire, log)
 		}
+	case "seed":
+		run = func(_ string, log *slog.Logger) error { return runSeed(inv.seed, log) }
 	}
 	if err := run(inv.configPath, log); err != nil {
 		if errors.Is(err, errFindings) {
@@ -115,11 +117,18 @@ type invocation struct {
 	command, configPath  string
 	tagUntagged, resolve bool
 	rotate, retire       bool
+	seed                 seedArgs
 }
 
-// parseArgs reads [rewrap | refs | mac | reseal] and the flags; an error is a usage error (exit 2).
+// parseArgs reads [rewrap | refs | mac | reseal | seed] and the flags; an error is a usage error (exit 2).
 func parseArgs(args []string) (invocation, error) {
 	inv := invocation{command: "serve"}
+	if len(args) > 0 && args[0] == "seed" { // a client of the service's API: no configuration of its own
+		inv.command = "seed"
+		var err error
+		inv.seed, err = parseSeedArgs(args[1:])
+		return inv, err
+	}
 	if len(args) > 0 && (args[0] == "rewrap" || args[0] == "refs" || args[0] == "mac" || args[0] == "reseal") {
 		inv.command, args = args[0], args[1:]
 	}
@@ -145,7 +154,7 @@ func parseArgs(args []string) (invocation, error) {
 	}
 	if flags.NArg() > 0 {
 		// `tresor-server -config x rewrap` must not start the service: the command comes first
-		return inv, fmt.Errorf("unexpected arguments %q (usage: tresor-server [rewrap | refs | mac | reseal] -config <file>)", flags.Args())
+		return inv, fmt.Errorf("unexpected arguments %q (usage: tresor-server [rewrap | refs | mac | reseal] -config <file>, or tresor-server seed -url ...)", flags.Args())
 	}
 	return inv, nil
 }

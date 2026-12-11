@@ -555,6 +555,92 @@ if ! kubectl -n hugr wait --for=condition=complete job/hugr-init --timeout 180s;
 fi
 echo "kind: hugr-init wrote and granted a secret as an administrator, by its ServiceAccount token"
 
+echo "kind: seeded secrets (spec 044): the chart's hook Job, through the cluster's issuer"
+# as_init runs a curl script as hugr-init (an administrator): $T its token, $S the secrets' URL
+as_init() {
+	local name="$1" script="$2"
+	kubectl -n hugr delete job "$name" --ignore-not-found >/dev/null
+	kubectl apply -f - <<YAML
+apiVersion: batch/v1
+kind: Job
+metadata: {name: $name, namespace: hugr}
+spec:
+  backoffLimit: 0
+  template:
+    spec:
+      serviceAccountName: hugr-init
+      restartPolicy: Never
+      containers:
+        - name: check
+          image: curlimages/curl:8.11.1
+          command: [sh, -ec]
+          args:
+            - |
+              T="\$(cat /var/run/token/token)"
+              S=http://c-tresor-server.tresor-cluster.svc/v1/secrets
+$(printf '%s\n' "$script" | sed 's/^/              /')
+          volumeMounts: [{name: token, mountPath: /var/run/token, readOnly: true}]
+      volumes:
+        - name: token
+          projected: {sources: [{serviceAccountToken: {path: token, audience: duckdb-secrets, expirationSeconds: 600}}]}
+YAML
+	if ! kubectl -n hugr wait --for=condition=complete "job/$name" --timeout 120s; then
+		kubectl -n hugr logs "job/$name" --tail 30 || true
+		exit 1
+	fi
+}
+kubectl -n tresor-cluster create secret generic ext-source --from-literal=bearer_token="$(openssl rand -hex 16)" \
+	--from-literal=extra_http_headers='{"X-Api-Key": "ci-header"}'
+seed_values() {
+	cat <<VALUES
+seed:
+  enabled: true
+  issuer: $cluster_issuer
+  deleteHandoffs: true
+  secrets:
+    - name: ext_source
+      type: http
+      scope: ["https://ext.example/"]
+      handoff: ext-source
+      types: {extra_http_headers: "MAP(VARCHAR, VARCHAR)"}
+      grants: [$1]
+    - name: later_one
+      type: http
+      handoff: later-one
+      grants: [group:platform]
+VALUES
+}
+seed_values "role:extension-sources" >"$work/seed1.yaml"
+if ! helm upgrade c "$chart" -n tresor-rel -f "$work/c.yaml" -f "$work/seed1.yaml" --wait --timeout 180s; then
+	kubectl -n tresor-cluster logs -l app.kubernetes.io/component=seed --tail 40 || true
+	kubectl -n tresor-cluster logs -l app.kubernetes.io/instance=c --tail 40 || true
+	exit 1
+fi
+# the hand-off is dropped once written; the one not given yet left the deploy green
+if kubectl -n tresor-cluster get secret ext-source >/dev/null 2>&1; then
+	echo "kind: the seed's hand-off is still there" >&2
+	exit 1
+fi
+as_init seed-check-1 '
+curl -sf "$S/ext_source/grants" -H "Authorization: Bearer $T" | grep -q "seed:role:extension-sources"
+test "$(curl -s -o /dev/null -w "%{http_code}" "$S/later_one/grants" -H "Authorization: Bearer $T")" = 404'
+# the next deploy: the late hand-off given, the grants changed - the seed's own follow, the secret is not rewritten
+kubectl -n tresor-cluster create secret generic later-one --from-literal=bearer_token="$(openssl rand -hex 16)"
+seed_values "group:platform" >"$work/seed2.yaml"
+if ! helm upgrade c "$chart" -n tresor-rel -f "$work/c.yaml" -f "$work/seed2.yaml" --wait --timeout 180s; then
+	kubectl -n tresor-cluster logs -l app.kubernetes.io/component=seed --tail 40 || true
+	exit 1
+fi
+as_init seed-check-2 '
+G="$(curl -sf "$S/ext_source/grants" -H "Authorization: Bearer $T")"
+echo "$G" | grep -q "seed:group:platform"
+if echo "$G" | grep -q "seed:role:extension-sources"; then echo "a dropped grant stays"; exit 1; fi
+curl -sf "$S/later_one/grants" -H "Authorization: Bearer $T" | grep -q "seed:group:platform"'
+left="$(kubectl -n tresor-rel get deploy,svc,sa,cronjob,job,configmap,role,rolebinding,networkpolicy,pdb -o name |
+	grep -v -e '^serviceaccount/default$' -e '^configmap/kube-root-ca.crt$' || true)"
+[ -z "$left" ] || { echo "kind: objects left in the release's namespace: $left" >&2; exit 1; }
+echo "kind: seeded, the hand-off dropped, the grants following the values"
+
 echo "kind: the Kubernetes store's namespace deleted: the namespace controller deletes its resources"
 # the policy stays (cluster-scoped): a namespace that would not delete would hang here
 kubectl delete namespace tresor --timeout 120s

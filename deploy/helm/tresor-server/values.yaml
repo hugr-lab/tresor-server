@@ -108,6 +108,40 @@ vaultToken:
   audience: vault
   expirationSeconds: 3600
 
+# Secrets seeded at a deploy (spec 044): a post-install and post-upgrade hook Job runs `tresor-server seed`, a client
+# of the service's own API. It logs in with a projected token of its own ServiceAccount (<fullname>-seed) through
+# the cluster's ServiceAccount issuer, which the chart makes an administrator of every secret, pinned to that
+# issuer by its subject. For each secret:
+#   - created if absent (If-None-Match: *), never overwritten: rotate in tresor;
+#   - its grants (role:/group:, use) put again at every deploy, a dropped one removed (the seed's own only);
+#   - a hand-off not given yet is skipped, and the deploy stays green;
+#   - with deleteHandoffs, the hand-off is deleted once the secret exists.
+seed:
+  enabled: false
+  # The cluster's ServiceAccount issuer, as one of config.issuers names it (clusterIssuer for a private one; a
+  # public one - AKS, EKS, GKE - needs nothing more). The Job's token has that issuer's audience.
+  issuer: ""
+  # The service's URL for the Job: empty, the Service's (http, or https with tlsSecret), with public_url's path.
+  url: ""
+  # A private CA for an https url: a ConfigMap's key, mounted and trusted besides the system's.
+  ca: {configMap: "", key: ca.crt}
+  deleteHandoffs: false
+  wait: 5m                 # how long the service may take to answer, at an install
+  activeDeadlineSeconds: 600
+  resources: {}
+  # The secrets. Plain parameters here (the protocol's form: text, or {type, value}); secret ones in a hand-off:
+  # a Secret in the service's namespace whose keys are parameters - every one redacted; a key typed in `types`
+  # holds that type's JSON, others are text.
+  #   - name: ext_source
+  #     type: http
+  #     scope: ["https://ext.example/"]
+  #     params: {}
+  #     handoff: ext-source
+  #     types: {extra_http_headers: "MAP(VARCHAR, VARCHAR)"}
+  #     redactKeys: []
+  #     grants: [role:extension-sources]
+  secrets: []
+
 # AKS workload identity (azure.identity: workload): the pod's label and the ServiceAccount's annotation.
 workloadIdentity:
   enabled: false

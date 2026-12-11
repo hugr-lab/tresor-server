@@ -51,6 +51,12 @@ Kubernetes 1.30 or later.
 - `clusterIssuer`: the service's projected token and the cluster's CA at `/var/run/tresor/cluster/`, for an issuer
   of the cluster's own ServiceAccounts (its `ca_file`, `discovery_token_file`; spec 026). See
   [Kubernetes](https://hugr-lab.github.io/tresor-server/kubernetes/#the-clusters-own-accounts).
+- `seed`: secrets seeded at a deploy (spec 044). A post-install and post-upgrade hook Job runs `tresor-server seed`,
+  a client of the service's API, as its own ServiceAccount through the cluster's issuer (`seed.issuer`, one of
+  `config.issuers`); the chart makes that account an administrator of every secret, by its subject. Each secret is
+  created if absent, never overwritten; its grants are put again at every deploy; a hand-off (a Secret here) not
+  given yet is skipped; `deleteHandoffs` drops one once its secret exists. See
+  [Kubernetes](https://hugr-lab.github.io/tresor-server/kubernetes/#seeded-secrets).
 - `rbac.secrets: false`: the Roles on Secrets (`material.k8s.allow`, `state.password_ref`) are yours to make.
 - `networkPolicy`: with `tls.offload` the pod serves plain HTTP - bearer tokens on the pod network. Let only
   the ingress controller reach it (`networkPolicy.from`).
