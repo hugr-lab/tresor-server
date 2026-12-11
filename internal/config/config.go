@@ -24,6 +24,7 @@ import (
 
 	"github.com/hugr-lab/tresor-server/internal/login"
 	"github.com/hugr-lab/tresor-server/internal/material"
+	"github.com/hugr-lab/tresor-server/internal/sign"
 	"github.com/hugr-lab/tresor-server/internal/unwrap"
 )
 
@@ -1662,7 +1663,7 @@ func checkAdmin(a Admin, before []Admin, issuers []Issuer) error {
 			return fmt.Errorf("types[%d] is not a secret type", j)
 		case strings.ToLower(t) != t:
 			return fmt.Errorf("types[%d] is not in lower case: clients send a secret's type in lower case", j)
-		case t == login.Type || t == unwrap.Type:
+		case t == login.Type || t == unwrap.Type || t == sign.Type:
 			return fmt.Errorf("types[%d] is one of the service's own types: an administrator of every secret's", j)
 		case slices.Contains(a.Types[:j], t):
 			return fmt.Errorf("types[%d] is listed twice", j)

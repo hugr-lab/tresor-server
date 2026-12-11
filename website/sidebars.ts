@@ -13,6 +13,7 @@ const sidebars: SidebarsConfig = {
     'variables',
     'generated',
     'backup-keys',
+    'signing',
     'token-exchange',
     'spiffe',
     'console',

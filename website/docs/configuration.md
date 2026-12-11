@@ -130,7 +130,7 @@ policy:
 
 - **Its secrets.** On secrets of those types it creates, replaces, annotates and drops. Write types in lower
   case, as clients send them; they are compared exactly. The service's own types (`tresor_service_login`,
-  `tresor_unwrap_key`) cannot be listed.
+  `tresor_unwrap_key`, `tresor_signing_key`) cannot be listed.
 - **Plain material only.** It cannot write a reference (`ref+`), a generated value or a computed one (`mint+`,
   `${…}`), or `token_exchange`. Such a write is `403 no_verb` whatever its syntax. The service resolves and makes
   those with its own identity, so writing them would reach past the entry's types. A secret of its type that an
@@ -357,6 +357,20 @@ Web pages that run tresor in DuckDB-wasm call the service from the browser, acro
 | `mint.burst` | The mints one caller may make at once on one secret (a token bucket per caller and secret): 1-10000; unset, `64` - a striped backup's files. |
 | `mint.per_second` | The bucket's refill per second: 1-10000; unset, `8`. Past it a mint is `429 rate_limited` with `Retry-After`. The same bounds apply to each key's bucket (per key and certificate); under a delegation grant the caller is the server. Per replica. |
 | `mint.cache_ttl` | The `cache_ttl` a mint answers - how long tresor may reuse the value, in memory, for the same caller, secret version, input and context: up to `1h`; `0`, none (every use a request); unset, `5m`. |
+
+### `sign`
+
+[Signing keys](signing.md) (spec 045): where the service makes the keys of secrets that sign
+(`mint+sign://generate`), and the Transit keys made outside that a secret may reference.
+
+| Setting | |
+| --- | --- |
+| `sign.keys` | `sealed` (the default): the service's own store, each key sealed in its secret's row under the KEK. `transit`: Vault/OpenBao Transit, through the `vault:` connection. |
+| `sign.transit.mount` | The Transit mount the service makes keys in: unset, `transit`. |
+| `sign.transit.prefix` | The start of their names, which the service's Vault policy grants: unset, `tresor-sign-`. A reference never names one of these. |
+| `sign.transit.allow` | Transit keys made outside a secret may reference (`mint+sign://transit/<mount>/<key>`): `[{mount, prefixes}]`, no prefixes meaning every key of the mount. |
+
+The rate limit and `cache_ttl` are the mint's (`mint:` above).
 
 ### `audit`, `telemetry`
 

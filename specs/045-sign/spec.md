@@ -3,8 +3,8 @@
 - **Status**: accepted (the owner, 2026-12-11)
 - **Date**: 2026-12-11
 - **Author**: tresor-server
-- **With**: tresor specs/060 (#118, main 7a3c263): protocol.md `#### sign` and `#### Signing keys`. Follows spec 039
-  (`unwrap`) for the mint and the key records.
+- **With**: tresor specs/060 (#118, main 7a3c263; the RSA size in the name, #119, main 55300ea): protocol.md
+  `#### sign` and `#### Signing keys`. Follows spec 039 (`unwrap`) for the mint and the key records.
 - **Asked by**: hugr-platform spec 021 signs DuckDB extensions with the platform's key. The owner made it a
   universal operation (2026-12-11): any caller, any purpose, post-quantum included. The secret defines the
   algorithm and the key type. Keys are made by tresor at the secret's creation, in Vault when one is configured
@@ -66,9 +66,10 @@ sign:
   # transit: {mount: transit, prefix: tresor-sign-}
 ```
 
-- **Sealed store.** The service generates the key in memory (Go's `crypto/rand`) and seals it in the state, in a
-  record of the service's own (`tresor_signing_key`, a name reserved to the service and bound to the secret). It
-  is never served.
+- **Sealed store.** The service generates the key in memory (Go's `crypto/rand`) and keeps it in **the secret's own
+  row**, as a hidden param (a name beginning with a control character, which no write may give), sealed with the
+  other params in the same compare-and-set. `state.Hiding` moves hidden params out of `Params` on every read, so no
+  path that serves params can serve it. No migration: every store keeps it as a param.
   - One key per secret: rotation is a new secret, retirement is deleting the old one, as specs/060 says.
   - `rotation_period` is refused here (`422`): this store does not rotate.
 - **Transit.** The service creates `<prefix><random>` with `exportable=false` and
@@ -84,7 +85,6 @@ sign:
     path "transit/keys/tresor-sign-*"         { capabilities = ["create", "read", "update", "delete"] }
     path "transit/keys/tresor-sign-*/config"  { capabilities = ["update"] }
     path "transit/sign/tresor-sign-*"         { capabilities = ["update"] }
-    path "transit/sign/tresor-sign-*/*"       { capabilities = ["update"] }
     ```
 - **The write.**
   1. The key is made before the secret is stored. A write that is then not stored (`412`, `403`, `422`, a lost
@@ -94,8 +94,8 @@ sign:
 - **Delete.** Deleting the secret deletes its key: the sealed record, or the Transit key (its config set to
   `deletion_allowed` first).
   - The secret goes first, then the key, so a live secret never loses its key.
-  - If the service crashes between the two, a key with no secret can remain. `tresor-server refs` reports such
-    keys and `-resolve` deletes them.
+  - A Transit key that could not be deleted (the store unreachable, the service stopped between the two) is logged
+    as an error naming it, for the operator to delete. A sweep of such keys is a follow-up.
 - **Replace keeps the key.** The protocol's `422`s apply: `public_keys` given, another algorithm, the reference
   changed, a move between made and outside keys.
 - **Dynamic.** `public_keys` is a generated param: it is in `redact_keys`, the material carries `expires_at`, and
@@ -117,7 +117,7 @@ record is the sealed store's, a Transit reference Transit's.
 
 ### The console
 
-A Keys view, read-only, for administrators. For every `sign` secret it shows:
+**Signing keys** (`GET /admin/v1/signing`), read-only, for administrators. For every `sign` secret it shows:
 - the algorithm;
 - the live public keys with their fingerprints and dates;
 - where the key lives (sealed, Transit with its key's name, a key record);
@@ -173,6 +173,8 @@ No buttons: rotation is Vault's, or a new secret.
   spec 007), as in the table. Azure Key Vault, Google Cloud KMS and AWS KMS follow.
 
 ## Follow-ups
+
+- A sweep of Transit keys under the prefix that no secret holds (after a crash between a delete and its key's).
 
 - **Next, the owner (2026-12-11): Azure Key Vault, Google Cloud KMS and AWS KMS keys** - generated there and
   referenced, each a spec of its own after this one. What each signs, rotates and makes non-exportable is checked

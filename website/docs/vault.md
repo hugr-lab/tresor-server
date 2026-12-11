@@ -4,12 +4,14 @@ title: OpenBao and Vault
 
 # OpenBao and HashiCorp Vault
 
-The service uses OpenBao or HashiCorp Vault (spec 007) for three things, each optional:
+The service uses OpenBao or HashiCorp Vault (spec 007) for four things, each optional:
 
 - **the KEK** in Transit (`keys.kind: vault`), see [Encryption](encryption.md#vault-openbao-or-hashicorp-vault-transit);
 - **references** to KV v2 (`ref+vault://`), see [References](references.md#openbao-and-hashicorp-vault-kv-v2);
 - **the exchange's assertion** signed in Transit (`client_auth: vault`), see
-  [Token exchange](token-exchange.md#zitadels-key-in-transit).
+  [Token exchange](token-exchange.md#zitadels-key-in-transit);
+- **signing keys** in Transit (`sign.keys: transit`), made and deleted by the service, see
+  [Signing keys](signing.md#transit-openbao-and-hashicorp-vault).
 
 The same API serves both. CI tests against OpenBao 2.4 and Vault 2.1.
 
@@ -76,6 +78,10 @@ path "secret/data/duckdb/*"              { capabilities = ["read"] }
 # client_auth: vault
 path "transit/keys/zitadel-app"          { capabilities = ["read"] }
 path "transit/sign/zitadel-app/sha2-256" { capabilities = ["update"] }
+# sign.keys: transit - the signing keys the service makes, under its prefix only
+path "transit/keys/tresor-sign-*"        { capabilities = ["create", "read", "update", "delete"] }
+path "transit/keys/tresor-sign-*/config" { capabilities = ["update"] }
+path "transit/sign/tresor-sign-*"        { capabilities = ["update"] }
 ```
 
 - Give `hmac` on the KEK to the service alone: whoever holds it computes the root.
