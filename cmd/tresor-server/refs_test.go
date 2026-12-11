@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/hugr-lab/tresor-server/internal/config"
 	"github.com/hugr-lab/tresor-server/internal/keys"
@@ -231,9 +232,34 @@ func TestParseArgs(t *testing.T) {
 	}
 }
 
+// seed (spec 044): a client of the API, its own flags, no -config
+func TestParseSeedArgs(t *testing.T) {
+	five := 5 * time.Minute
+	for line, want := range map[string]seedArgs{
+		"seed -url http://tresor:8080 -token-file t -file f": {url: "http://tresor:8080", tokenFile: "t", file: "f",
+			wait: five},
+		"seed -url https://tresor.example/secrets -token-file t -file f -handoffs kubernetes -namespace ns " +
+			"-delete-handoffs -ca-file ca.crt -wait 1m": {url: "https://tresor.example/secrets", tokenFile: "t",
+			file: "f", handoffs: "kubernetes", namespace: "ns", deleteHandoffs: true, caFile: "ca.crt",
+			wait: time.Minute},
+	} {
+		got, err := parseArgs(strings.Fields(line))
+		if err != nil || got.command != "seed" || got.seed != want {
+			t.Errorf("%s: %+v %v", line, got, err)
+		}
+	}
+	for _, line := range []string{"seed", "seed -url http://x -token-file t", "seed -url x -token-file t -file f",
+		"seed -url ftp://x -token-file t -file f", "seed -config x -url http://x -token-file t -file f",
+		"seed -url http://x -token-file t -file f extra", "-config x seed"} {
+		if _, err := parseArgs(strings.Fields(line)); err == nil {
+			t.Errorf("%s: accepted", line)
+		}
+	}
+}
+
 // every command line the docs show is one the command line accepts (spec 019: the runbooks)
 func TestDocsCommandLines(t *testing.T) {
-	line := regexp.MustCompile("tresor-server ((?:rewrap|refs|mac|reseal)(?: +-[^\\s`|#]+(?: +[^\\s`|#-][^\\s`|#]*)?)*)")
+	line := regexp.MustCompile("tresor-server ((?:rewrap|refs|mac|reseal|seed)(?: +-[^\\s`|#]+(?: +[^\\s`|#-][^\\s`|#]*)?)*)")
 	// and a command with its flags as inline code, without the binary's name: `reseal -rotate -retire`
 	inline := regexp.MustCompile("`((?:rewrap|refs|mac|reseal)(?: +-[a-z-]+)+)`")
 	n := 0
@@ -246,6 +272,9 @@ func TestDocsCommandLines(t *testing.T) {
 			return err
 		}
 		for _, m := range append(line.FindAllStringSubmatch(string(data), -1), inline.FindAllStringSubmatch(string(data), -1)...) {
+			if m[1] == "seed" {
+				continue // the command named in prose; its command lines carry their flags
+			}
 			n++
 			if _, err := parseArgs(strings.Fields(m[1])); err != nil {
 				t.Errorf("%s: tresor-server %s: %v", path, m[1], err)
@@ -255,5 +284,24 @@ func TestDocsCommandLines(t *testing.T) {
 	})
 	if err != nil || n < 10 {
 		t.Fatalf("the docs' command lines: %d found, %v", n, err)
+	}
+}
+
+// runSeed refuses before any request what would make every hand-off one not given yet
+func TestRunSeedRefusesFirst(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "seed.yaml")
+	if err := os.WriteFile(file, []byte("secrets: [{name: a, type: http, handoff: h}]"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	base := seedArgs{url: "http://127.0.0.1:1", tokenFile: file, file: file, wait: time.Second}
+	if err := runSeed(base, log); err == nil || !strings.Contains(err.Error(), "-handoffs is not set") {
+		t.Fatalf("no -handoffs: %v", err)
+	}
+	notDir := base
+	notDir.handoffs = filepath.Join(dir, "absent")
+	if err := runSeed(notDir, log); err == nil || !strings.Contains(err.Error(), "-handoffs: not a directory") {
+		t.Fatalf("an absent directory: %v", err)
 	}
 }

@@ -1,0 +1,129 @@
+{{- if .Values.seed.enabled }}
+{{- $account := include "tresor.seedAccount" . }}
+{{- $ns := include "tresor.namespace" . }}
+{{- $handoffs := list }}
+{{- range .Values.seed.secrets }}{{ if .handoff }}{{ $handoffs = append $handoffs .handoff }}{{ end }}{{ end }}
+{{- $handoffs = $handoffs | uniq }}
+# The seed's account (spec 044): an administrator of every secret through the cluster's issuer (config's
+# policy.admins, by its subject). Whoever can run a pod as it in this namespace acts as one - this namespace
+# already holds the service's credentials.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $account }}
+  namespace: {{ $ns }}
+  labels:
+    {{- include "tresor.labels" . | nindent 4 }}
+    app.kubernetes.io/component: seed
+automountServiceAccountToken: false
+---
+# The seed file: the secrets' names, types, plain parameters, hand-offs' names and grants - no secret value.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $account }}
+  namespace: {{ $ns }}
+  labels:
+    {{- include "tresor.labels" . | nindent 4 }}
+    app.kubernetes.io/component: seed
+data:
+  seed.yaml: |
+    {{- toYaml (dict "secrets" (.Values.seed.secrets | default list)) | nindent 4 }}
+{{- if $handoffs }}
+---
+# The hand-offs it reads (and drops, with deleteHandoffs): those Secrets only.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $account }}
+  namespace: {{ $ns }}
+  labels:
+    {{- include "tresor.labels" . | nindent 4 }}
+    app.kubernetes.io/component: seed
+rules:
+  - apiGroups: [""]
+    resources: [secrets]
+    resourceNames: {{ toJson $handoffs }}
+    verbs: {{ ternary (list "get" "delete") (list "get") .Values.seed.deleteHandoffs | toJson }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $account }}
+  namespace: {{ $ns }}
+  labels:
+    {{- include "tresor.labels" . | nindent 4 }}
+    app.kubernetes.io/component: seed
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: {{ $account }}}
+subjects:
+  - {kind: ServiceAccount, name: {{ $account }}, namespace: {{ $ns }}}
+{{- end }}
+---
+# tresor-server seed: after every install and upgrade (Argo CD: PostSync). A failure fails the deploy; a hand-off
+# not given yet does not.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ $account }}
+  namespace: {{ $ns }}
+  labels:
+    {{- include "tresor.labels" . | nindent 4 }}
+    app.kubernetes.io/component: seed
+  annotations:
+    helm.sh/hook: post-install,post-upgrade
+    helm.sh/hook-weight: "5"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: {{ .Values.seed.activeDeadlineSeconds }}
+  ttlSecondsAfterFinished: 604800
+  template:
+    metadata:
+      labels:
+        {{- with .Values.podLabels }}{{ toYaml . | nindent 8 }}{{ end }}
+        app.kubernetes.io/instance: {{ .Release.Name }}
+        app.kubernetes.io/component: seed
+      annotations:
+        checksum/seed: {{ toYaml .Values.seed | sha256sum }}
+    spec:
+      restartPolicy: Never
+      serviceAccountName: {{ $account }}
+      # the Kubernetes API's token only to read the hand-offs; tresor's is the projected one below
+      automountServiceAccountToken: {{ not (empty $handoffs) }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext: {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      containers:
+        - name: seed
+          image: {{ printf "%s:%s" .Values.image.repository (.Values.image.tag | default .Chart.AppVersion) | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          {{- $args := list "seed" "-url" (include "tresor.seedURL" .) "-token-file" "/var/run/tresor/seed/token" "-file" "/etc/tresor/seed/seed.yaml" "-wait" (toString .Values.seed.wait) }}
+          {{- if $handoffs }}{{ $args = concat $args (list "-handoffs" "kubernetes" "-namespace" $ns) }}{{ end }}
+          {{- if .Values.seed.deleteHandoffs }}{{ $args = append $args "-delete-handoffs" }}{{ end }}
+          {{- if .Values.seed.ca.configMap }}{{ $args = concat $args (list "-ca-file" (printf "/var/run/tresor/seed-ca/%s" .Values.seed.ca.key)) }}{{ end }}
+          args: {{ toJson $args }}
+          securityContext: {{- toYaml .Values.securityContext | nindent 12 }}
+          resources: {{- toYaml (.Values.seed.resources | default .Values.resources) | nindent 12 }}
+          volumeMounts:
+            - {name: seed, mountPath: /etc/tresor/seed, readOnly: true}
+            - {name: token, mountPath: /var/run/tresor/seed, readOnly: true}
+            {{- if .Values.seed.ca.configMap }}
+            - {name: ca, mountPath: /var/run/tresor/seed-ca, readOnly: true}
+            {{- end }}
+      volumes:
+        - name: seed
+          configMap: {name: {{ $account }}}
+        - name: token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  path: token
+                  audience: {{ include "tresor.seedAudience" . | quote }}
+                  expirationSeconds: 600
+        {{- if .Values.seed.ca.configMap }}
+        - name: ca
+          configMap: {name: {{ .Values.seed.ca.configMap }}}
+        {{- end }}
+      {{- with include "tresor.scheduling" . | trim }}{{ . | nindent 6 }}{{ end }}
+{{- end }}

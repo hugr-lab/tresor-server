@@ -188,6 +188,64 @@ config:
   issuer, and another issuer's client of that name would pass for it.
 - **The CA** is read once: a rotation of the cluster's CA reaches the service at its restart.
 
+## Seeded secrets
+
+Secrets that exist from the first deploy (spec 044): an installer lists them in the values, with who may use
+them, and hands their secret parameters over in Secrets of the service's namespace. A hook Job writes them through
+the service's API, as an administrator would - the service itself does not change.
+
+```yaml
+seed:
+  enabled: true
+  issuer: https://kubernetes.default.svc.cluster.local   # the cluster's issuer, one of config.issuers
+  deleteHandoffs: true                                    # the hand-off's Secret deleted once written
+  secrets:
+    - name: ext_source
+      type: http
+      scope: ["https://ext.example/"]
+      handoff: ext-source                                 # a Secret: each key a parameter, every one redacted
+      types: {extra_http_headers: "MAP(VARCHAR, VARCHAR)"}   # a key's DuckDB type: its value is that type's JSON
+      grants: [role:extension-sources]
+```
+
+```sh
+kubectl -n <the service's namespace> create secret generic ext-source \
+  --from-literal=bearer_token=<the token> --from-literal=extra_http_headers='{"X-Api-Key": "<the key>"}'
+```
+
+- **When**: after every install and upgrade (Argo CD: `PostSync`), `tresor-server seed` with the service's image
+  ([Running a command](administration/commands.md#seed)).
+- **Once**: a secret is created if absent (`If-None-Match: *`) and never overwritten - a hand-off given again does
+  not reach it. Rotate in tresor: the console, or a `PUT`.
+- **Its grants follow the values**: each grant (`role:` or `group:`, `use`) is put again at every deploy under the
+  id `seed:<principal>`, and one the values no longer list is removed. Grants made by hand are not touched.
+- **Not given yet**: a secret whose hand-off is absent, or holds no key, is skipped, and the deploy stays green;
+  the next deploy after the hand-off exists creates it. A failure - the service unreachable past `seed.wait`, a
+  refusal, a malformed hand-off - fails the hook, named by the secret, never a value; the other secrets are still
+  seeded.
+- **Dropped last**: with `deleteHandoffs`, a hand-off goes once every secret naming it exists and seeded without
+  an error - one shared by two secrets is read by both, one a failed secret names is kept. A hand-off given for a
+  secret that exists is not used (the log says so) and is dropped all the same: rotate in tresor. A Secret changed
+  since it was read is kept.
+- **Plain parameters** go in `params` (text, or `{type, value}`); secret ones never: the values are a ConfigMap.
+- **Who**: the Job's own ServiceAccount, `<fullname>-seed`, with a projected token of the issuer's audience (10
+  minutes). The chart adds it to `policy.admins` by its subject,
+  `subject:<seed.issuer>|system:serviceaccount:<namespace>:<fullname>-seed` - an administrator of every secret,
+  only through the cluster's issuer. Whoever can run a pod as it in the service's namespace acts as one; that
+  namespace already holds the service's credentials. Its Role: `get` (and `delete`, with `deleteHandoffs`) on the
+  listed hand-offs only.
+- **The issuer**: the cluster's ServiceAccount issuer in `config.issuers` ([above](#the-clusters-own-accounts):
+  `clusterIssuer` for a private one; AKS, EKS and GKE's public issuers need nothing more). It must be the
+  cluster's: on another issuer, whoever holds the subject `system:serviceaccount:<namespace>:<fullname>-seed`
+  there would be an administrator. The render checks only that it is one of `config.issuers`.
+- **A rollout**: the deploy that turns the seed on adds its account to `policy.admins`; until the service serves
+  that policy, the seed asks again (up to `seed.wait`).
+- **The URL**: the Service's (plain http with `tls.offload` - `networkPolicy` admits the seed's pods), or `seed.url`.
+  With `tlsSecret`, the certificate must name the Service (`<fullname>.<namespace>.svc`), or set `seed.url`; a
+  private CA in a ConfigMap is `seed.ca`.
+- **Without seeding**: a secret's parameter can name a Secret instead, resolved at each use
+  ([`ref+k8s://`](#kubernetes-secrets-as-material), in another namespace) - for an installer who keeps it there.
+
 ## Installed beside others: `namespaceOverride`, `configTemplate`
 
 An umbrella chart installs tresor-server in a namespace of its own: `namespaceOverride` puts every object of the

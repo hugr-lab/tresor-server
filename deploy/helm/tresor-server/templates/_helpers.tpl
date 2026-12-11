@@ -98,7 +98,43 @@ others). */}}
 {{- $_ := set $keys "previous" (list (dict "kind" "local" "key_file" (printf "/var/run/tresor/kek-previous/%s" (.Values.localKEK.previousKey | default .Values.localKEK.key)))) -}}
 {{- $_ := set $cfg "keys" $keys -}}
 {{- end -}}
+{{- /* the seed's account (spec 044): an administrator of every secret, by its subject - pinned to the cluster's issuer */ -}}
+{{- if .Values.seed.enabled -}}
+{{- $policy := $cfg.policy | default dict -}}
+{{- $_ := set $policy "admins" (append ($policy.admins | default list) (include "tresor.seedSubject" .)) -}}
+{{- $_ := set $cfg "policy" $policy -}}
+{{- end -}}
 {{- toYaml $cfg -}}
+{{- end -}}
+
+{{/* The seed (spec 044): its ServiceAccount, its issuer as config names it, its subject there, that issuer's
+audience (the Job's token's), and the service's URL for it. */}}
+{{- define "tresor.seedAccount" -}}
+{{- include "tresor.jobName" (dict "root" . "name" "seed") -}}
+{{- end -}}
+
+{{- define "tresor.seedIssuer" -}}
+{{- if .Values.configTemplate -}}{{- tpl .Values.seed.issuer . -}}{{- else -}}{{- .Values.seed.issuer -}}{{- end -}}
+{{- end -}}
+
+{{- define "tresor.seedSubject" -}}
+{{- printf "subject:%s|system:serviceaccount:%s:%s" (include "tresor.seedIssuer" .) (include "tresor.namespace" .) (include "tresor.seedAccount" .) -}}
+{{- end -}}
+
+{{- define "tresor.seedAudience" -}}
+{{- $want := include "tresor.seedIssuer" . -}}
+{{- range ((include "tresor.cfg" . | fromYaml).issuers | default list) -}}
+{{- if eq (.issuer | default "") $want -}}{{- .audience -}}{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{- define "tresor.seedURL" -}}
+{{- if .Values.seed.url -}}
+{{- .Values.seed.url -}}
+{{- else -}}
+{{- $public := urlParse ((include "tresor.cfg" . | fromYaml).public_url | default "") -}}
+{{- printf "%s://%s.%s.svc:%v%s" (ternary "https" "http" (ne .Values.tlsSecret "")) (include "tresor.fullname" .) (include "tresor.namespace" .) .Values.service.port (trimSuffix "/" ($public.path | default "")) -}}
+{{- end -}}
 {{- end -}}
 
 {{/* What the service would refuse, or what would not run, refused at the render. */}}
@@ -163,6 +199,44 @@ others). */}}
 {{- end -}}
 {{- if and (hasPrefix "/var/run/tresor/kek/" ($keys.key_file | default "")) (not .Values.localKEK.secretName) -}}
 {{- fail "config.keys.key_file is under the chart's KEK volume: localKEK.secretName names its Secret" -}}
+{{- end -}}
+{{- if .Values.seed.enabled -}}
+{{- if not .Values.seed.issuer -}}
+{{- fail "seed.issuer: the cluster's ServiceAccount issuer, as config.issuers names it - the seed logs in through it" -}}
+{{- end -}}
+{{- if not (include "tresor.seedAudience" .) -}}
+{{- fail (printf "seed.issuer %q is none of config.issuers (with an audience)" (include "tresor.seedIssuer" .)) -}}
+{{- end -}}
+{{- if not (regexMatch "^([0-9]+(\\.[0-9]+)?(ns|us|ms|s|m|h))+$" (toString .Values.seed.wait)) -}}
+{{- fail "seed.wait is a duration with its unit: 5m, 90s" -}}
+{{- end -}}
+{{- /* the chart's own Secrets are never a hand-off: a KEK copied into a granted secret, then deleted */ -}}
+{{- $own := compact (list .Values.localKEK.secretName .Values.localKEK.previousSecretName .Values.tlsSecret) -}}
+{{- with include "tresor.passwordSecret" . -}}
+{{- $parts := splitList " " . -}}
+{{- if eq (index $parts 0) (include "tresor.namespace" $) }}{{ $own = append $own (index $parts 1) }}{{ end -}}
+{{- end -}}
+{{- $names := dict -}}
+{{- range .Values.seed.secrets -}}
+{{- if and .handoff (has .handoff $own) -}}
+{{- fail (printf "seed.secrets[%s].handoff %q is one of the chart's own Secrets (a KEK, the TLS pair, the store's password)" .name .handoff) -}}
+{{- end -}}
+{{- if or (not .name) (not .type) -}}
+{{- fail "seed.secrets: every secret has a name and a type" -}}
+{{- end -}}
+{{- if hasKey $names .name -}}
+{{- fail (printf "seed.secrets: %q is listed twice" .name) -}}
+{{- end -}}
+{{- $_ := set $names .name true -}}
+{{- if and .handoff (not (regexMatch "^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$" .handoff)) -}}
+{{- fail (printf "seed.secrets[%s].handoff is a Secret's name" .name) -}}
+{{- end -}}
+{{- range (.grants | default list) -}}
+{{- if not (regexMatch "^(role|group):.+" .) -}}
+{{- fail (printf "seed.secrets: grant %q names neither a role: nor a group: (grants give use to roles and groups only)" .) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
 {{- end -}}
 {{- range ((((include "tresor.cfg" . | fromYaml).material | default dict).k8s | default dict).allow | default list) -}}
 {{- if not .namespace -}}

@@ -14,4 +14,11 @@ spec:
   ingress:
     - from: {{- required "networkPolicy.from names the peers that may reach the service" .Values.networkPolicy.from | toYaml | nindent 8 }}
       ports: [{port: 8080}]
+    {{- if .Values.seed.enabled }}
+    # the seed's Job (spec 044), when its url is the Service's
+    - from:
+        - podSelector:
+            matchLabels: {app.kubernetes.io/instance: {{ .Release.Name }}, app.kubernetes.io/component: seed}
+      ports: [{port: 8080}]
+    {{- end }}
 {{- end }}
