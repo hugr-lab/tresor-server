@@ -58,3 +58,4 @@ Research lives in the local, gitignored `design/` folder.
 | [042](042-type-scoped-admins/spec.md) | administrators of some secret types (plain material, no grant), and use-by-type rules in the state | implemented |
 | [043](043-delegated-use-user/spec.md) | under a delegation grant, `use` is the user's own - never the server's (tresor specs/059) | implemented |
 | [044](044-seeded-secrets/spec.md) | seeded secrets in the deployment recipes: a Job creates them if absent through the API, with their grants | accepted |
+| [045](045-sign/spec.md) | `sign`: signatures by keys the service holds, and keys it makes (sealed or Transit; tresor specs/060) | accepted |
