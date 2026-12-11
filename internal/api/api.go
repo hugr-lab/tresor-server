@@ -31,6 +31,7 @@ import (
 	"github.com/hugr-lab/tresor-server/internal/material"
 	"github.com/hugr-lab/tresor-server/internal/mint"
 	"github.com/hugr-lab/tresor-server/internal/policy"
+	"github.com/hugr-lab/tresor-server/internal/sign"
 	"github.com/hugr-lab/tresor-server/internal/state"
 	"github.com/hugr-lab/tresor-server/internal/unwrap"
 )
@@ -57,6 +58,8 @@ type Server struct {
 	logins    loginCache        // what service logins got (spec 023), in this replica's memory
 	mintLimit mintLimiter       // the mints' token buckets (spec 039), in this replica's memory
 	keyParses unwrap.ParseCache // the keys the service reads, parsed (spec 039): a minute, in memory
+	signVault sign.Caller       // Transit for signing keys (spec 045); nil: not connected
+	signLists signLists         // Transit keys' public halves, a minute (spec 045)
 	// ekmAnswered is which version of an EKM key answered last, per key and thumbprint (spec 039, tresor specs/050)
 	ekmAnswered ekmMemory
 	// identities are dynamic.identities, made (spec 023): what a rule or a jwt_assertion login may use
@@ -71,7 +74,8 @@ type Server struct {
 // New wires a server; the verifier and the store are the caller's. It reads the store once, to report
 // grants from before specs/009.
 func New(ctx context.Context, cfg *config.Config, verifier *auth.Verifier, st state.Store, log *slog.Logger, opts ...Option) (*Server, error) {
-	s := &Server{cfg: cfg, policy: policy.New(cfg.Policy), verifier: verifier, store: st, log: log, now: time.Now}
+	// the service's own params (spec 045: a sign secret's key) are out of Params on every read: never served
+	s := &Server{cfg: cfg, policy: policy.New(cfg.Policy), verifier: verifier, store: state.Hiding(st), log: log, now: time.Now}
 	for _, o := range opts {
 		o(s)
 	}
@@ -597,10 +601,27 @@ func (s *Server) getSecret(w http.ResponseWriter, r *http.Request) {
 	for k := range unwrap.Operations(params) {
 		refKeys[k] = true // an operation: served as stored, never read for generators
 	}
+	for k := range sign.Operations(params) {
+		refKeys[k] = true // sign's too (spec 045)
+	}
 	generatedKeys, expires, refusal := s.generated(r, c, sec, out, refKeys)
 	if refusal != nil {
 		problem(w, refusal.status, refusal.kind, refusal.detail)
 		return
+	}
+	// a key the service made (spec 045; tresor specs/060): public_keys read from where it is, kept a minute - never
+	// empty, a secret with no key 500
+	if _, gen := generateOf(sec.Params); gen {
+		keys, until, refusal := s.signPublicKeys(r.Context(), sec)
+		if refusal != nil {
+			problem(w, refusal.status, refusal.kind, refusal.detail)
+			return
+		}
+		out[sign.ParamPublicKeys] = keys
+		generatedKeys = append(generatedKeys, sign.ParamPublicKeys)
+		if expires.IsZero() || until.Before(expires) {
+			expires = until
+		}
 	}
 	body["params"] = out
 	body["redact_keys"] = withKeys(sec.RedactKeys, generatedKeys)
@@ -695,6 +716,9 @@ func validParams(params map[string]json.RawMessage, redact []string) error {
 	for key, raw := range params {
 		if key == "" {
 			return errors.New("an empty parameter name")
+		}
+		if strings.IndexFunc(key, unicode.IsControl) >= 0 { // the service's own params begin with one (spec 045)
+			return errors.New("a parameter name holds a control character")
 		}
 		if strings.TrimSpace(string(raw)) == "null" {
 			return fmt.Errorf("parameter %q is null", key)
@@ -812,6 +836,20 @@ func (s *Server) putSecret(w http.ResponseWriter, r *http.Request) {
 		}
 		body.RedactKeys = withKeys(body.RedactKeys, []string{unwrap.ParamKeys})
 	}
+	if sign.IsType(body.Type) { // a key record for sign (spec 045): its keys parsed now, redacted
+		if err := checkSignKeyRecord(body.Params); err != nil {
+			problem(w, http.StatusUnprocessableEntity, "invalid_secret", err.Error())
+			return
+		}
+		body.RedactKeys = withKeys(body.RedactKeys, []string{sign.ParamKeys})
+	}
+	// a write whose checks read other entries or a key store (specs 039, 045): authorized first, so a caller who may
+	// not write learns nothing of them and spends nothing of the stores
+	if len(unwrap.Operations(body.Params)) > 0 || len(sign.Operations(body.Params)) > 0 {
+		if !s.mayWrite(w, r, c, name, body.Type) {
+			return
+		}
+	}
 	// operations (spec 039): each a reference the configuration admits, a key record the writer may update
 	if body.RedactKeys, err = s.checkOperations(r.Context(), c, body.Type, body.Params, body.RedactKeys); err != nil {
 		if errors.Is(err, errKeyUnavailable) {
@@ -821,20 +859,49 @@ func (s *Server) putSecret(w http.ResponseWriter, r *http.Request) {
 		problem(w, http.StatusUnprocessableEntity, "invalid_secret", err.Error())
 		return
 	}
+	// sign (spec 045; tresor specs/060): its reference, algorithm and keys checked; a key made when asked for
+	plan, err := s.checkSign(r.Context(), c, body.Type, body.Params)
+	if err != nil {
+		if errors.Is(err, errKeyUnavailable) {
+			problem(w, http.StatusServiceUnavailable, "service_unavailable", strings.TrimPrefix(err.Error(), errKeyUnavailable.Error()+": "))
+			return
+		}
+		problem(w, http.StatusUnprocessableEntity, "invalid_secret", err.Error())
+		return
+	}
+	if plan != nil && plan.generate {
+		dynamic = true // public_keys is made on each read
+	}
+	sw, err := s.prepareSign(r.Context(), name, plan, strings.TrimSpace(r.Header.Get("If-None-Match")),
+		strings.TrimSpace(r.Header.Get("If-Match")))
+	if err != nil {
+		switch {
+		case errors.Is(err, errPrecondition):
+			problem(w, http.StatusPreconditionFailed, "precondition_failed", "If-None-Match / If-Match not met")
+		case errors.Is(err, errKeyUnavailable):
+			problem(w, http.StatusServiceUnavailable, "service_unavailable", strings.TrimPrefix(err.Error(), errKeyUnavailable.Error()+": "))
+		default:
+			problem(w, http.StatusUnprocessableEntity, "invalid_secret", strings.TrimPrefix(err.Error(), errInvalid.Error()+": "))
+		}
+		return
+	}
 	now := s.now()
-	s.upsert(w, r, name, func() *state.Secret {
+	saved := s.upsertWith(w, r, name, func() *state.Secret {
 		return &state.Secret{
 			Type: body.Type, Provider: body.Provider, Scope: body.Scope, Params: body.Params,
 			RedactKeys: body.RedactKeys, Comment: deref(body.Comment), Owner: c.Owner(),
-			CreatedAt: now, UpdatedAt: now, Version: 1, Dynamic: dynamic,
+			CreatedAt: now, UpdatedAt: now, Version: 1, Dynamic: dynamic, Hidden: sw.hidden(),
 		}
 	}, func(next *state.Secret) {
 		next.Type, next.Provider, next.Scope = body.Type, body.Provider, body.Scope
 		next.Params, next.RedactKeys, next.Dynamic = body.Params, body.RedactKeys, dynamic
+		next.Hidden = sw.hidden()
 		if body.Comment != nil {
 			next.Comment = *body.Comment
 		}
-	})
+	}, sw.guard)
+	_ = saved
+	s.settle(sw, name) // a key made, or a rotation set, for a write that did not store it
 }
 
 // upsert is a PUT of a secret or a variable (spec 004): created under the caller's create, or replaced under
@@ -842,6 +909,13 @@ func (s *Server) putSecret(w http.ResponseWriter, r *http.Request) {
 // ETag, on that version only. created builds a new entry; change applies the body to a copy.
 func (s *Server) upsert(w http.ResponseWriter, r *http.Request, name string, created func() *state.Secret,
 	change func(next *state.Secret)) {
+	s.upsertWith(w, r, name, created, change, nil)
+}
+
+// upsertWith is upsert with a guard run inside the compare-and-set on the secret as it is and the next one (spec
+// 045): errInvalid is 422, errPrecondition 412. It answers, and returns what it stored (nil when it did not).
+func (s *Server) upsertWith(w http.ResponseWriter, r *http.Request, name string, created func() *state.Secret,
+	change func(next *state.Secret), guard func(current, next *state.Secret) error) *state.Secret {
 	c := callerOf(r)
 	ns, _ := s.of(r)
 	ifNoneMatch := strings.TrimSpace(r.Header.Get("If-None-Match"))
@@ -864,8 +938,14 @@ func (s *Server) upsert(w http.ResponseWriter, r *http.Request, name string, cre
 			if ifMatch != "" { // after the permission: a precondition must not tell a name exists
 				return nil, errPrecondition
 			}
+			next := created()
+			if guard != nil {
+				if err := guard(nil, next); err != nil {
+					return nil, err
+				}
+			}
 			isNew = true
-			return created(), nil
+			return next, nil
 		}
 		verbs := s.storedVerbs(r, c, current)
 		next := *current
@@ -896,8 +976,17 @@ func (s *Server) upsert(w http.ResponseWriter, r *http.Request, name string, cre
 		}
 		if ownType(current) != ownType(&next) { // tresor specs/050: a granted secret never becomes a key, nor a key servable
 			refused = &refusal{http.StatusUnprocessableEntity, "invalid_secret",
-				"a replace does not change a secret's type into or out of the service's own (tresor_service_login, tresor_unwrap_key)"}
+				"a replace does not change a secret's type into or out of the service's own (tresor_service_login, tresor_unwrap_key, tresor_signing_key)"}
 			return nil, errors.New("refused")
+		}
+		if guard != nil {
+			if err := guard(current, &next); err != nil {
+				if errors.Is(err, errInvalid) {
+					refused = &refusal{http.StatusUnprocessableEntity, "invalid_secret", strings.TrimPrefix(err.Error(), errInvalid.Error()+": ")}
+					return nil, errors.New("refused")
+				}
+				return nil, err
+			}
 		}
 		next.UpdatedAt = now
 		next.Version++
@@ -906,10 +995,13 @@ func (s *Server) upsert(w http.ResponseWriter, r *http.Request, name string, cre
 	switch {
 	case refused != nil:
 		problem(w, refused.status, refused.kind, refused.detail)
+		return nil
 	case errors.Is(err, errPrecondition):
 		problem(w, http.StatusPreconditionFailed, "precondition_failed", "If-None-Match / If-Match not met")
+		return nil
 	case err != nil:
 		s.unavailable(w, "written", name, err)
+		return nil
 	default:
 		w.Header().Set("ETag", strconv.Quote(strconv.FormatInt(saved.Version, 10)))
 		status := http.StatusOK
@@ -920,6 +1012,7 @@ func (s *Server) upsert(w http.ResponseWriter, r *http.Request, name string, cre
 			o.event.Detail = "created"
 		}
 		writeJSON(w, status, s.describe(r, saved, s.verbs(r, c, saved)))
+		return saved
 	}
 }
 
@@ -988,7 +1081,19 @@ var (
 )
 
 func (s *Server) deleteSecret(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.mutate(w, r, "delete", func(*state.Secret) (*state.Secret, error) { return nil, nil }); ok {
+	var hidden map[string]json.RawMessage // the key the service made for it (spec 045): deleted with it
+	opened := true
+	if _, ok := s.mutate(w, r, "delete", func(current *state.Secret) (*state.Secret, error) {
+		hidden, opened = current.Hidden, current.Params != nil
+		return nil, nil
+	}); ok {
+		if _, kind := s.of(r); kind == "secret" {
+			if !opened {
+				s.log.Warn("a secret whose params did not open was deleted: a signing key it held in Transit, if any, is left there",
+					"secret", r.PathValue("name"))
+			}
+			s.destroyKey(r.PathValue("name"), hidden)
+		}
 		w.WriteHeader(http.StatusNoContent)
 	}
 }
@@ -1052,6 +1157,9 @@ func (s *Server) putGrant(w http.ResponseWriter, r *http.Request) {
 	saved, ok := s.mutate(w, r, "grant", func(current *state.Secret) (*state.Secret, error) {
 		if isUnwrapKey(current) { // spec 039; a service login's grants give its use (spec 023)
 			return nil, fmt.Errorf("%w: %s", errInvalid, errUnwrapKeyGrant)
+		}
+		if isSignKey(current) { // spec 045: read by the service only, for the secrets that reference it
+			return nil, fmt.Errorf("%w: a %s is granted to no one: the service reads it for the secrets that reference it", errInvalid, sign.Type)
 		}
 		// a grant gives `use` to a role or a group (specs/009): never one user, never a management verb
 		role, isRole := strings.CutPrefix(body.Principal, "role:")

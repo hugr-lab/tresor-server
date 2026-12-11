@@ -33,6 +33,7 @@ import (
 
 	"github.com/hugr-lab/tresor-server/internal/auth"
 	"github.com/hugr-lab/tresor-server/internal/material"
+	"github.com/hugr-lab/tresor-server/internal/sign"
 	"github.com/hugr-lab/tresor-server/internal/state"
 	"github.com/hugr-lab/tresor-server/internal/unwrap"
 )
@@ -42,7 +43,7 @@ func isUnwrapKey(sec *state.Secret) bool { return unwrap.IsType(sec.Type) }
 
 // neverServed: a record no lookup is given - a service login (spec 023), a key record (spec 039): not listed, 404
 // on a read or a mint, never in material.
-func neverServed(sec *state.Secret) bool { return isLogin(sec) || isUnwrapKey(sec) }
+func neverServed(sec *state.Secret) bool { return isLogin(sec) || isUnwrapKey(sec) || isSignKey(sec) }
 
 // ownType is a secret's type when it is one of the service's own (a service login, a key record), else "": a
 // replace never moves a secret into or out of one (tresor specs/050).
@@ -198,7 +199,7 @@ type mintBody struct {
 }
 
 // servedOperations are the operations this version computes: mint+<operation>://... in a param's stored value.
-var servedOperations = []string{"unwrap"}
+var servedOperations = []string{"unwrap", "sign"}
 
 // mintSecret is POST /v1/secrets/{name}/mint.
 func (s *Server) mintSecret(w http.ResponseWriter, r *http.Request) {
@@ -277,6 +278,9 @@ func (s *Server) mintSecret(w http.ResponseWriter, r *http.Request) {
 	// the param's stored value names the operation that computes it, and the request the same, as written (tresor
 	// specs/050)
 	ref, declared := unwrap.Operations(full.Params)[param]
+	if !declared {
+		ref, declared = sign.Operations(full.Params)[param] // spec 045
+	}
 	if param == "" || !declared || !slices.Contains(servedOperations, body.Operation) ||
 		!strings.HasPrefix(ref, "mint+"+body.Operation+"://") {
 		problem(w, http.StatusNotFound, "not_found", "the secret declares no such operation")
@@ -288,6 +292,18 @@ func (s *Server) mintSecret(w http.ResponseWriter, r *http.Request) {
 		sum = sha256.Sum256(input)
 	}
 	o.event.Input = "sha256:" + hex.EncodeToString(sum[:])
+	if body.Operation == "sign" { // spec 045 (tresor specs/060): the caller's bucket, then the signature
+		caller := c.Owner()
+		if c.Actor != "" {
+			caller = "actor:" + c.ActorIssuer + "|" + c.Actor
+		}
+		if !s.rateLimited(w, r, o, caller+"\x00"+full.Name) {
+			return
+		}
+		limited = true
+		s.mintSign(w, r, o, full, ref, body, input, decodeErr, refuseInput)
+		return
+	}
 	var m mintRequest
 	if !m.readContext(body.Context, o, refuseInput) {
 		return

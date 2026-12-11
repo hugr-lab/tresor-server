@@ -29,6 +29,7 @@ import (
 
 	"github.com/hugr-lab/tresor-server/internal/auth"
 	"github.com/hugr-lab/tresor-server/internal/login"
+	"github.com/hugr-lab/tresor-server/internal/sign"
 	"github.com/hugr-lab/tresor-server/internal/state"
 	"github.com/hugr-lab/tresor-server/internal/unwrap"
 )
@@ -304,7 +305,7 @@ func generatorsOf(typ, provider string, params map[string]json.RawMessage, refs 
 	}
 	sort.Strings(keys) // the same error for the same secret
 	for _, key := range keys {
-		if refs[key] || unwrap.IsOperation(key, params[key]) { // an operation: served as stored, computed by a mint (spec 039)
+		if refs[key] || unwrap.IsOperation(key, params[key]) || sign.IsOperation(params[key]) { // an operation: served as stored, computed by a mint (specs 039, 045)
 			continue
 		}
 		_, _, err := walkStrings(params[key], func(s string) (string, bool, error) {

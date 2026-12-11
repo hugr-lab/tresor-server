@@ -29,6 +29,9 @@ type Secret struct {
 	// Version is the protocol's (the ETag): every write moves it, and the compare-and-set is on it.
 	Version int64   `json:"version"`
 	Grants  []Grant `json:"grants"`
+	// Hidden are the params the service keeps for itself (HiddenPrefix; spec 045), moved out of Params by Hiding:
+	// never serialized, never served. A store keeps them in Params, sealed with the others.
+	Hidden map[string]json.RawMessage `json:"-"`
 }
 
 // Grant gives a principal verbs on one secret.
@@ -110,6 +113,12 @@ func Clone(sec *Secret) *Secret {
 		out.Params = make(map[string]json.RawMessage, len(sec.Params))
 		for k, v := range sec.Params {
 			out.Params[k] = slices.Clone(v)
+		}
+	}
+	if sec.Hidden != nil {
+		out.Hidden = make(map[string]json.RawMessage, len(sec.Hidden))
+		for k, v := range sec.Hidden {
+			out.Hidden[k] = slices.Clone(v)
 		}
 	}
 	if sec.Grants != nil {

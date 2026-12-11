@@ -43,6 +43,7 @@ func Run(t *testing.T, open Opener) {
 	t.Run("MintedTokens", func(t *testing.T) { testMintedTokens(t, open) })
 	t.Run("Namespaces", func(t *testing.T) { testNamespaces(t, open) })
 	t.Run("Reseal", func(t *testing.T) { testReseal(t, open) })
+	t.Run("HiddenParams", func(t *testing.T) { testHiddenParams(t, open) })
 	// spec 004: the variables' namespace keeps to the same rules
 	variables := func(t *testing.T) Handles {
 		h := open(t)
@@ -751,5 +752,42 @@ func testReseal(t *testing.T, open Opener) {
 		if got, err := h.Another().Get(ctx, "a"); err != nil || got.Version != 1 {
 			t.Fatalf("another replica reads it: %+v %v", got, err)
 		}
+	}
+}
+
+// testHiddenParams: a param the service keeps for itself (spec 045: a made signing key, a name beginning with a
+// control character) is stored and read back as any, in the same row - and through state.Hiding never in Params,
+// kept by a replace that keeps it, after a restart or on another replica too.
+func testHiddenParams(t *testing.T, open Opener) {
+	h := open(t)
+	st := state.Hiding(h.First)
+	key := state.HiddenPrefix + "sign"
+	value := json.RawMessage(`{"store":"sealed","private":"AAEC"}`)
+	if _, err := st.Update(ctx, "s", func(*state.Secret) (*state.Secret, error) {
+		return &state.Secret{Name: "s", Type: "x", Version: 1, Params: map[string]json.RawMessage{"a": json.RawMessage(`"b"`)},
+			Hidden: map[string]json.RawMessage{key: value}}, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	check := func(st state.Store, when string) {
+		t.Helper()
+		got, err := state.Hiding(st).Get(ctx, "s")
+		if err != nil {
+			t.Fatalf("%s: %v", when, err)
+		}
+		if got.Params[key] != nil || len(got.Params) != 1 || string(got.Hidden[key]) != string(value) {
+			t.Fatalf("%s: %+v / %s", when, got.Params, got.Hidden[key])
+		}
+	}
+	check(h.First, "as written")
+	if _, err := st.Update(ctx, "s", func(cur *state.Secret) (*state.Secret, error) {
+		cur.Comment, cur.Version = "kept", cur.Version+1
+		return cur, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	check(h.First, "after a replace that keeps it")
+	if h.Another != nil {
+		check(h.Another(), "on another handle")
 	}
 }

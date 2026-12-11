@@ -2,7 +2,7 @@
 // the theme, the user). In a host's shell (the microfrontend) the console shows its own section tabs instead.
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { NavLink } from 'react-router-dom'
-import { ChevronDown, KeyRound, LogOut, Moon, ServerCog, ShieldCheck, Sun, Users, Variable } from 'lucide-react'
+import { ChevronDown, KeyRound, KeySquare, LogOut, Moon, ServerCog, ShieldCheck, Sun, Users, Variable } from 'lucide-react'
 import { useApp } from '../context'
 import { useToast } from './ui'
 import iconOnDark from '../assets/tresor-icon-dark.svg'
@@ -14,6 +14,7 @@ const items = [
 const admin = [
   { to: '/access', label: 'Access', icon: Users },
   { to: '/refs', label: 'References check', icon: ShieldCheck },
+  { to: '/signing', label: 'Signing keys', icon: KeySquare },
   { to: '/service', label: 'Service', icon: ServerCog },
 ]
 

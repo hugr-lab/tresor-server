@@ -41,6 +41,12 @@ func newFixture(t *testing.T, basePath string) *fixture {
 // newFixtureWith: withExchange configures the service's exchange client at the test IdP (specs/010).
 func newFixtureWith(t *testing.T, basePath string, withExchange bool) *fixture {
 	t.Helper()
+	return newFixtureConfig(t, basePath, withExchange, "")
+}
+
+// newFixtureConfig is newFixtureWith with more of the configuration (top-level YAML) and options (spec 045).
+func newFixtureConfig(t *testing.T, basePath string, withExchange bool, extra string, opts ...Option) *fixture {
+	t.Helper()
 	idp := testidp.New(t)
 	exchange := ""
 	if withExchange {
@@ -75,13 +81,13 @@ policy:
     - {principal: client:manager-node, verbs: [update]}
     - {principal: client:pinned, issuer: https://elsewhere.example, verbs: [use]}
     - {principal: role:query_node, issuer: ` + idp.URL + `, verbs: [use]}
-`))
+` + extra))
 	if err != nil {
 		t.Fatal(err)
 	}
 	log := slog.New(slog.NewTextHandler(f.logs, nil))
 	// the store as the service runs it: traced (spec 005)
-	if f.srv, err = New(context.Background(), cfg, auth.NewVerifier(cfg.Issuers), traced.Store(memory.New()), log); err != nil {
+	if f.srv, err = New(context.Background(), cfg, auth.NewVerifier(cfg.Issuers), traced.Store(memory.New()), log, opts...); err != nil {
 		t.Fatal(err)
 	}
 	f.server.Config.Handler = f.srv.Handler()

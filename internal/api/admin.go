@@ -21,9 +21,11 @@ import (
 
 	"github.com/hugr-lab/tresor-server/internal/audit"
 	"github.com/hugr-lab/tresor-server/internal/config"
+	"github.com/hugr-lab/tresor-server/internal/keys"
 	"github.com/hugr-lab/tresor-server/internal/material"
 	"github.com/hugr-lab/tresor-server/internal/policy"
 	"github.com/hugr-lab/tresor-server/internal/refscheck"
+	"github.com/hugr-lab/tresor-server/internal/sign"
 	"github.com/hugr-lab/tresor-server/internal/state"
 	"github.com/hugr-lab/tresor-server/internal/unwrap"
 )
@@ -67,6 +69,7 @@ func (s *Server) consoleRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /admin/v1/grants", s.authed(s.admin(s.adminGrants)))
 	mux.HandleFunc("POST /admin/v1/refs-check", s.authed(s.admin(s.adminRefsCheck)))
 	mux.HandleFunc("GET /admin/v1/logins", s.authed(s.admin(s.adminLogins)))
+	mux.HandleFunc("GET /admin/v1/signing", s.authed(s.admin(s.adminSigning)))
 }
 
 // admin lets administrators through, calling directly: never a server acting for one (a delegation grant).
@@ -367,6 +370,45 @@ func (s *Server) adminParams(w http.ResponseWriter, r *http.Request) {
 			`If-Match is required: the exact version the edit started from ("N", not * nor weak)`)
 		return
 	}
+	// the checks that read other entries (a key record, specs 039, 045) run on the secret at the version the edit
+	// names, before the compare-and-set - inside it a store may hold its lock - which then takes that version only
+	pre, preErr := s.store.Get(r.Context(), r.PathValue("name"))
+	if errors.Is(preErr, keys.ErrSealed) { // a row whose params do not open: an edit sets them anew, checked as set
+		if d, err := s.store.Describe(r.Context(), r.PathValue("name")); err == nil {
+			pre, preErr = d, nil
+			pre.Params, pre.Hidden = map[string]json.RawMessage{}, nil
+		}
+	}
+	if preErr != nil && !errors.Is(preErr, state.ErrNotFound) {
+		s.unavailable(w, "read", r.PathValue("name"), preErr) // fail closed: the checks must run
+		return
+	}
+	if preErr == nil && strconv.Quote(strconv.FormatInt(pre.Version, 10)) == ifMatch {
+		if params, err := merged(pre.Params, body); err == nil {
+			if _, err := s.checkOperations(r.Context(), callerOf(r), pre.Type, params, nil); err != nil {
+				if errors.Is(err, errKeyUnavailable) {
+					problem(w, http.StatusServiceUnavailable, "service_unavailable", strings.TrimPrefix(err.Error(), errKeyUnavailable.Error()+": "))
+					return
+				}
+				problem(w, http.StatusUnprocessableEntity, "invalid_secret", err.Error())
+				return
+			}
+			if _, made := sign.MadeOf(pre.Hidden); !made {
+				plan, err := s.checkSign(r.Context(), callerOf(r), pre.Type, params)
+				switch {
+				case errors.Is(err, errKeyUnavailable):
+					problem(w, http.StatusServiceUnavailable, "service_unavailable", strings.TrimPrefix(err.Error(), errKeyUnavailable.Error()+": "))
+					return
+				case err != nil:
+					problem(w, http.StatusUnprocessableEntity, "invalid_secret", err.Error())
+					return
+				case plan != nil && plan.generate:
+					problem(w, http.StatusUnprocessableEntity, "invalid_secret", "a key is made by a PUT of the secret, not an edit")
+					return
+				}
+			}
+		}
+	}
 	now := s.now()
 	saved, ok := s.mutate(w, r, "update", func(current *state.Secret) (*state.Secret, error) {
 		if strconv.Quote(strconv.FormatInt(current.Version, 10)) != ifMatch {
@@ -422,11 +464,26 @@ func (s *Server) adminParams(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return nil, fmt.Errorf("%w: %v", errInvalid, err)
 		}
-		if redact, err = s.checkOperations(r.Context(), callerOf(r), current.Type, params, redact); err != nil { // spec 039
-			if errors.Is(err, errKeyUnavailable) {
-				return nil, err // 503: the key record could not be read
-			}
+		if err := refuseEscapedOperations(params); err != nil { // the reserved form (spec 039); references checked above
 			return nil, fmt.Errorf("%w: %v", errInvalid, err)
+		}
+		if isSignKey(current) { // spec 045: a key record's keys, each parsed; redacted
+			if err := checkSignKeyRecord(params); err != nil {
+				return nil, fmt.Errorf("%w: %v", errInvalid, err)
+			}
+			redact = withKeys(redact, []string{sign.ParamKeys})
+		}
+		// sign (spec 045): what a secret signs with is set by a PUT; an edit keeps it
+		if _, made := sign.MadeOf(current.Hidden); made {
+			for _, k := range []string{sign.ParamAlgorithm, sign.ParamPublicKeys, sign.ParamRotation, sign.ParamContext} {
+				if string(current.Params[k]) != string(params[k]) {
+					return nil, fmt.Errorf("%w: %s of a key the service made changes by a replace (PUT), not an edit", errInvalid, k)
+				}
+			}
+			if fmt.Sprint(sign.Operations(current.Params)) != fmt.Sprint(sign.Operations(params)) {
+				return nil, fmt.Errorf("%w: an edit keeps mint+sign://generate", errInvalid)
+			}
+			dynamic = true // public_keys is made on each read
 		}
 		next := *current
 		next.Params, next.RedactKeys, next.Dynamic = params, redact, dynamic
