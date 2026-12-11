@@ -292,6 +292,37 @@ Nothing else: no migration of the Kubernetes store, no CRD changed, no setting r
 - **Nothing to migrate**; no setting changes. tresor's conformance suite runs at tresor `4175293` (its main after
   specs/059). The recipes' defaults are v0.10.1.
 
+### Upgrading to 0.11.0 (specs 044, 045)
+
+- **Nothing to migrate.** No migration and no CRD change. A key the service makes lives in its secret's own row,
+  with the other params.
+- **New, both optional:**
+  - **Seeded secrets in the chart** ([Kubernetes](../kubernetes.md#seeded-secrets), spec 044):
+    - `seed.*` values run `tresor-server seed`, a client of the API, as a post-install and post-upgrade hook;
+    - the hook runs as its own ServiceAccount through the cluster's issuer (`seed.issuer`), which the chart makes an
+      administrator of every secret by its subject;
+    - a secret is created if absent and never overwritten; its grants follow the values;
+    - a hand-off not given yet is skipped.
+
+    Docker and VMs run the command by hand ([Running a command](commands.md#seed)).
+  - **Signing** ([Signing keys](../signing.md), spec 045, tresor specs/060):
+    - a secret signs with `mint+sign://…` through `POST /v1/secrets/{name}/mint` (operation `sign`);
+    - with `mint+sign://generate`, the service makes the key: sealed in its own store (`sign.keys: sealed`, the
+      default) or in Vault/OpenBao Transit (`sign.keys: transit`);
+    - `public_keys` is computed on each read;
+    - the console has a read-only **Signing keys** view.
+- **For `sign.keys: transit`, extend the service's Vault policy.** Give it its prefix only: `create`, `read`,
+  `update` and `delete` on `transit/keys/tresor-sign-*`, `update` on its `/config` and on `transit/sign/tresor-sign-*`
+  ([OpenBao and Vault](../vault.md#the-policy)).
+- **Refused now: a control character in a parameter's name** (`422`). Such names are kept for the service's own
+  params. No DuckDB secret has one.
+- **`tresor_signing_key` is one of the service's own types.** It cannot be listed in an administrator's `types`
+  and no use-by-type rule names it.
+- **Back up the state store.** It is the only copy of keys the service made in its sealed store. Restoring a backup
+  restores them.
+- **Versions.** tresor's conformance suite runs at tresor `55300ea` (its main after specs/060). The suite is the same
+  as at specs/057; tresor's reference server does not serve `sign`. The recipes' defaults are v0.11.0.
+
 ## Check
 
 - Every replica ready, on the new version: the console's Service screen names it.
