@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -17,9 +18,12 @@ import (
 	"testing"
 	"time"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	dynfake "k8s.io/client-go/dynamic/fake"
+	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/hugr-lab/tresor-server/internal/api"
 	"github.com/hugr-lab/tresor-server/internal/auth"
@@ -371,8 +375,12 @@ secrets:
 func TestSeedNeedsAnAdministratorOfEverySecret(t *testing.T) {
 	st := newStand(t)
 	h := &handoffs{data: map[string]map[string][]byte{"ext-source": {"bearer_token": []byte(bearerValue)}}}
+	pollEvery = 20 * time.Millisecond
+	t.Cleanup(func() { pollEvery = 2 * time.Second })
 	for name, token := range map[string]string{"writer": st.writer, "reader": st.reader} {
-		err := st.client(token).Run(context.Background(), mustParse(t, sourceFile), h, true)
+		c := st.client(token)
+		c.Wait = 200 * time.Millisecond // asked again until the wait is over: a policy may be rolling out
+		err := c.Run(context.Background(), mustParse(t, sourceFile), h, true)
 		if err == nil || !strings.Contains(err.Error(), "not an administrator of every secret") {
 			t.Fatalf("%s: %v", name, err)
 		}
@@ -484,7 +492,7 @@ func TestKube(t *testing.T) {
 		}}
 	}
 	dyn := dynfake.NewSimpleDynamicClient(runtime.NewScheme(), secret("tresor", "ext-source"), secret("other", "far"))
-	k := Kube{Dyn: dyn, Namespace: "tresor"}
+	k := NewKube(dyn, "tresor")
 	got, ok, err := k.Get(context.Background(), "ext-source")
 	if err != nil || !ok || string(got["bearer_token"]) != bearerValue {
 		t.Fatalf("%v %v %v", got, ok, err)
@@ -500,5 +508,142 @@ func TestKube(t *testing.T) {
 	}
 	if err := k.Delete(context.Background(), "ext-source"); err != nil {
 		t.Fatalf("a drop of one gone: %v", err)
+	}
+}
+
+// TestSeedSharedHandoff: two secrets of one hand-off both read it before it goes; one failing keeps it for the
+// next run.
+func TestSeedSharedHandoff(t *testing.T) {
+	st := newStand(t)
+	two := `
+secrets:
+  - {name: first, type: http, handoff: shared, grants: [group:platform]}
+  - {name: second, type: http, handoff: shared, grants: [group:platform]}
+`
+	h := &handoffs{data: map[string]map[string][]byte{"shared": {"bearer_token": []byte(bearerValue)}}}
+	if err := st.client(st.seeder).Run(context.Background(), mustParse(t, two), h, true); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"first", "second"} {
+		if g := st.grants(name); g["seed:group:platform"] == "" {
+			t.Fatalf("%s is not seeded: %v", name, g)
+		}
+	}
+	if !slices.Equal(h.dropped, []string{"shared"}) {
+		t.Fatalf("dropped once, after both: %v", h.dropped)
+	}
+
+	// the second refused by the service (a parameter twice under case folding): the hand-off stays
+	failing := `
+secrets:
+  - {name: third, type: http, handoff: again}
+  - {name: fourth, type: http, handoff: again, params: {Bearer_Token: plain}}
+`
+	h = &handoffs{data: map[string]map[string][]byte{"again": {"bearer_token": []byte(bearerValue)}}}
+	err := st.client(st.seeder).Run(context.Background(), mustParse(t, failing), h, true)
+	if err == nil || !strings.Contains(err.Error(), `secret "fourth": create: 422 invalid_secret`) {
+		t.Fatalf("%v", err)
+	}
+	if len(h.dropped) != 0 || h.data["again"] == nil {
+		t.Fatalf("a hand-off a failed secret names is kept: %v", h.dropped)
+	}
+	if strings.Contains(err.Error(), bearerValue) {
+		t.Fatal("a value in the error")
+	}
+	st.noValueLogged()
+}
+
+// TestSeedEmptyHandoff: a hand-off with no key is one not given yet - no secret of nothing, nor a drop.
+func TestSeedEmptyHandoff(t *testing.T) {
+	st := newStand(t)
+	h := &handoffs{data: map[string]map[string][]byte{"ext-source": {}}}
+	if err := st.client(st.seeder).Run(context.Background(), mustParse(t, sourceFile), h, true); err != nil {
+		t.Fatal(err)
+	}
+	if s, _ := st.call(http.MethodGet, "/v1/secrets/ext_source/grants", st.admin, nil); s != http.StatusNotFound {
+		t.Fatalf("a secret made from an empty hand-off: %d", s)
+	}
+	if len(h.dropped) != 0 || !strings.Contains(st.logs.String(), "holds no key") {
+		t.Fatalf("dropped %v\n%s", h.dropped, st.logs)
+	}
+}
+
+// TestSeedTypedKeyAbsent: a typed key one hand-off holds and another not is said, never fatal.
+func TestSeedTypedKeyAbsent(t *testing.T) {
+	st := newStand(t)
+	h := &handoffs{data: map[string]map[string][]byte{"ext-source": {"bearer_token": []byte(bearerValue)}}}
+	if err := st.client(st.seeder).Run(context.Background(), mustParse(t, sourceFile), h, false); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(st.logs.String(), "types names a key the hand-off does not hold") ||
+		!strings.Contains(st.logs.String(), "key=extra_http_headers") {
+		t.Fatalf("log:\n%s", st.logs)
+	}
+}
+
+// TestSeedTokenFirst: a token that does not read fails at once, not after the wait.
+func TestSeedTokenFirst(t *testing.T) {
+	st := newStand(t)
+	c := st.client(st.seeder)
+	c.Token = TokenFile(filepath.Join(t.TempDir(), "absent"))
+	c.Wait = time.Hour
+	begun := time.Now()
+	err := c.Run(context.Background(), mustParse(t, sourceFile), &handoffs{}, false)
+	if err == nil || !strings.Contains(err.Error(), "the token file") || time.Since(begun) > 5*time.Second {
+		t.Fatalf("%v after %s", err, time.Since(begun))
+	}
+}
+
+// TestParseQuotesNoValue: a YAML error does not quote the value it could not take.
+func TestParseQuotesNoValue(t *testing.T) {
+	_, err := Parse([]byte("secrets: [{name: a, type: http, scope: s3cr3tvalue}]"))
+	if err == nil || strings.Contains(err.Error(), "s3cr3t") {
+		t.Fatalf("%v", err)
+	}
+	if _, err := Parse([]byte(`secrets: [{name: a, type: http, handoff: h, params: {x: 1}, types: {x: INTEGER}}]`)); err == nil ||
+		!strings.Contains(err.Error(), `types names "x", a parameter of the file`) {
+		t.Fatalf("%v", err)
+	}
+	for _, name := range []string{"trailing-", "trailing.", "-lead", "a..b", "UPPER", "under_score"} {
+		if _, err := Parse([]byte("secrets: [{name: a, type: http, handoff: " + name + "}]")); err == nil {
+			t.Errorf("handoff %q accepted", name)
+		}
+	}
+}
+
+// TestKubeErrorsHoldNoData: an API error is its status and reason, never its message (which may quote data).
+func TestKubeErrorsHoldNoData(t *testing.T) {
+	dyn := dynfake.NewSimpleDynamicClient(runtime.NewScheme())
+	dyn.PrependReactor("get", "secrets", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, apierrors.NewInternalError(errors.New("data: " + bearerValue))
+	})
+	_, _, err := NewKube(dyn, "tresor").Get(context.Background(), "ext-source")
+	if err == nil || strings.Contains(err.Error(), bearerValue) || !strings.Contains(err.Error(), "500") {
+		t.Fatalf("%v", err)
+	}
+}
+
+// TestKubeDropsWhatItRead: the drop carries the read Secret's uid and resourceVersion.
+func TestKubeDropsWhatItRead(t *testing.T) {
+	obj := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "v1", "kind": "Secret",
+		"metadata": map[string]any{"name": "ext-source", "namespace": "tresor", "uid": "u-1", "resourceVersion": "7"},
+		"data":     map[string]any{"bearer_token": "eA=="},
+	}}
+	dyn := dynfake.NewSimpleDynamicClient(runtime.NewScheme(), obj)
+	var got *metav1.Preconditions
+	dyn.PrependReactor("delete", "secrets", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		got = a.(k8stesting.DeleteActionImpl).DeleteOptions.Preconditions
+		return false, nil, nil
+	})
+	k := NewKube(dyn, "tresor")
+	if _, ok, err := k.Get(context.Background(), "ext-source"); !ok || err != nil {
+		t.Fatal(ok, err)
+	}
+	if err := k.Delete(context.Background(), "ext-source"); err != nil {
+		t.Fatal(err)
+	}
+	if got == nil || got.UID == nil || string(*got.UID) != "u-1" || got.ResourceVersion == nil || *got.ResourceVersion != "7" {
+		t.Fatalf("preconditions: %+v", got)
 	}
 }

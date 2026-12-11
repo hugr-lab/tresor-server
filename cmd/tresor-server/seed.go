@@ -35,7 +35,7 @@ func parseSeedArgs(args []string) (seedArgs, error) {
 	flags.StringVar(&a.tokenFile, "token-file", "", "a file holding the bearer token of an administrator of every "+
 		"secret, read at each request (required)")
 	flags.StringVar(&a.file, "file", "", "the seed file: secrets: [{name, type, provider, scope, params, comment, "+
-		"handoff, json, redactKeys, grants}] (required)")
+		"handoff, types, redactKeys, grants}] (required)")
 	flags.StringVar(&a.handoffs, "handoffs", "", `where the hand-offs are: "kubernetes" (Secrets of -namespace, `+
 		"through the Kubernetes API), or a directory holding one directory of files per hand-off")
 	flags.StringVar(&a.namespace, "namespace", "", "the hand-offs' namespace (-handoffs kubernetes): the pod's own "+
@@ -91,8 +91,12 @@ func runSeed(a seedArgs, log *slog.Logger) error {
 		if err != nil {
 			return err
 		}
-		handoffs = seed.Kube{Dyn: dyn, Namespace: ns}
+		handoffs = seed.NewKube(dyn, ns)
 	default:
+		// a directory that is not there would make every hand-off one not given yet
+		if info, err := os.Stat(a.handoffs); err != nil || !info.IsDir() {
+			return errors.New("-handoffs: not a directory")
+		}
 		handoffs = seed.Dir(a.handoffs)
 	}
 	httpClient, err := seed.HTTPClient(a.caFile)

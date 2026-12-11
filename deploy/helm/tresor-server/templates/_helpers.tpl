@@ -207,8 +207,20 @@ audience (the Job's token's), and the service's URL for it. */}}
 {{- if not (include "tresor.seedAudience" .) -}}
 {{- fail (printf "seed.issuer %q is none of config.issuers (with an audience)" (include "tresor.seedIssuer" .)) -}}
 {{- end -}}
+{{- if not (regexMatch "^([0-9]+(\\.[0-9]+)?(ns|us|ms|s|m|h))+$" (toString .Values.seed.wait)) -}}
+{{- fail "seed.wait is a duration with its unit: 5m, 90s" -}}
+{{- end -}}
+{{- /* the chart's own Secrets are never a hand-off: a KEK copied into a granted secret, then deleted */ -}}
+{{- $own := compact (list .Values.localKEK.secretName .Values.localKEK.previousSecretName .Values.tlsSecret) -}}
+{{- with include "tresor.passwordSecret" . -}}
+{{- $parts := splitList " " . -}}
+{{- if eq (index $parts 0) (include "tresor.namespace" $) }}{{ $own = append $own (index $parts 1) }}{{ end -}}
+{{- end -}}
 {{- $names := dict -}}
 {{- range .Values.seed.secrets -}}
+{{- if and .handoff (has .handoff $own) -}}
+{{- fail (printf "seed.secrets[%s].handoff %q is one of the chart's own Secrets (a KEK, the TLS pair, the store's password)" .name .handoff) -}}
+{{- end -}}
 {{- if or (not .name) (not .type) -}}
 {{- fail "seed.secrets: every secret has a name and a type" -}}
 {{- end -}}

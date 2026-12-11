@@ -60,10 +60,19 @@ and binary.
      - Grants an administrator made by hand are not touched.
      - The service refuses anything but `role:` and `group:` (specs/009), so the command checks this before its
        first request.
-  4. **Drop the hand-off** (opt-in), once the secret exists in tresor: the Kubernetes Secret is deleted, or the
-     file is removed.
+  4. **Drop the hand-off** (opt-in), after every secret: a hand-off goes once every secret naming it exists and
+     seeded without an error, so one shared by two secrets is read by both, and one a failed secret names is kept.
+     The Kubernetes Secret is deleted with the uid and resourceVersion read (one changed since is kept), or the
+     directory is removed. A hand-off given for a secret that exists is not used: the log says so, and it is
+     dropped all the same.
+- **A hand-off with no key** (a placeholder, an optional mount of a Secret not made) is one not given yet: never a
+  secret made from nothing, nor dropped.
+- **A typed key the hand-off does not hold** is logged, not fatal: hand-offs of one shape may hold a token or a
+  header.
 - **Failures.**
-  - Before its first write, the command waits for the service's readiness until a deadline.
+  - Before its first write, the command waits until the service answers `whoami` as an administrator of every
+    secret, until a deadline: the service may be starting, or still serving the policy from before the seed's
+    account was added. A token that does not read fails at once.
   - Any other answer (`401`, `403`, `422`, `5xx`) or a malformed file is an error, named by the secret and the
     status. The run exits non-zero, so the deploy shows it.
 - **Parameters.**
@@ -109,8 +118,11 @@ seed:
   It has nothing else. The Kubernetes API token is mounted only when a secret names a hand-off.
 - **The URL.** It defaults to the Service's: plain http with `tls.offload` (the `networkPolicy` admits the seed's
   pods), and https with `tlsSecret`, whose certificate must then name the Service. Otherwise set `seed.url`.
-- **The render refuses** a seed with no issuer, a name listed twice, a hand-off that is not a Secret's name, or a
-  grant that is not `role:` or `group:`.
+- **The render refuses** a seed with no issuer or one not in `config.issuers`, a name listed twice, a hand-off
+  that is not a Secret's name or is one of the chart's own Secrets (a KEK, the TLS pair, the store's password), a
+  grant that is not `role:` or `group:`, and a `wait` without its unit.
+- **`seed.issuer` must be the cluster's.** On another issuer, whoever holds the seed account's subject there would
+  be an administrator; the render can check only that it is listed.
 - **Variables** are not in scope; the same shape could seed them later.
 
 ### Other recipes
@@ -146,9 +158,15 @@ seed:
   - a service still starting (`503`) is waited for, and one that never answers is an error;
   - no value appears in the log or in an error;
   - the file's checks (a `user:` or `client:` grant, a name listed twice, a bad hand-off name, unknown fields);
-  - the hand-offs: a directory in a mounted Secret's layout, and Secrets through a fake dynamic client.
-- **The command line** (`cmd/tresor-server`): its flags, and every `tresor-server seed` line the docs show.
-- **The chart**: `helm lint` and kubeconform with a seed in the CI values; the render's refusals.
+  - a hand-off two secrets share is read by both and dropped once; one a failed secret names is kept;
+  - a hand-off with no key makes no secret and is not dropped; a typed key a hand-off lacks is logged;
+  - a token that does not read fails at once; a YAML error quotes no value;
+  - the hand-offs: a directory in a mounted Secret's layout, and Secrets through a fake dynamic client - an API
+    error holds no message, and a drop carries the uid and resourceVersion read.
+- **The command line** (`cmd/tresor-server`): its flags, every `tresor-server seed` line the docs show, and the
+  refusals before any request (a hand-off without `-handoffs`, a hand-off directory that is not there).
+- **The chart**: `helm lint` and kubeconform with a seed in the CI values; the render's refusals in the chart
+  workflow.
 - **kind** (CI), on the release that trusts the cluster's issuer (spec 026):
   - an upgrade with a seed: the secret is created, its grant put, its hand-off deleted, and a secret whose
     hand-off is not given yet leaves the deploy green;

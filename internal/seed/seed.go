@@ -8,7 +8,11 @@
 //   - PUT with If-None-Match: * creates the secret, and 412 leaves one that exists as it is: rotation is tresor's;
 //   - once the secret exists, its grants with a seed: id are what the file lists - put again, and dropped when the
 //     file no longer lists them; grants made by hand are not touched;
-//   - with deleteHandoffs, the hand-off is dropped once the secret exists.
+//   - with deleteHandoffs, after every secret: a hand-off is dropped once each secret naming it exists and seeded
+//     without an error - a hand-off two secrets share is never dropped before the second has read it.
+//
+// A hand-off with no key is one not given yet (a placeholder, an optional mount of a Secret not made): never
+// a secret made from nothing, nor dropped.
 //
 // Nothing here logs or returns a parameter's value: errors name the secret, the key and the status.
 package seed
@@ -23,9 +27,11 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -71,7 +77,8 @@ func Parse(raw []byte) (*File, error) {
 	dec := yaml.NewDecoder(bytes.NewReader(raw))
 	dec.KnownFields(true)
 	if err := dec.Decode(&f); err != nil && !errors.Is(err, io.EOF) {
-		return nil, fmt.Errorf("the seed file: %w", err)
+		// a decoding error quotes the start of the value it could not take: never a value in an error
+		return nil, fmt.Errorf("the seed file: %s", quoted.ReplaceAllString(err.Error(), "`…`"))
 	}
 	seen := map[string]bool{}
 	for i, s := range f.Secrets {
@@ -97,6 +104,9 @@ func Parse(raw []byte) (*File, error) {
 			if strings.TrimSpace(t) == "" {
 				return nil, fmt.Errorf("%s: types gives key %q no type", where, k)
 			}
+			if _, plain := s.Params[k]; plain {
+				return nil, fmt.Errorf("%s: types names %q, a parameter of the file: types are the hand-off's keys", where, k)
+			}
 		}
 		for _, g := range s.Grants {
 			// a grant gives use to a role or a group (tresor specs/009): the service refuses anything else
@@ -110,17 +120,14 @@ func Parse(raw []byte) (*File, error) {
 	return &f, nil
 }
 
-// validHandoff: a Kubernetes Secret's name (a DNS subdomain), which is a safe directory name too.
+// handoffName is a Kubernetes Secret's name (a DNS subdomain), which is a safe directory name too.
+var handoffName = regexp.MustCompile(`^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$`)
+
+// quoted is what a YAML error quotes of a value.
+var quoted = regexp.MustCompile("`[^`]*`")
+
 func validHandoff(name string) bool {
-	if len(name) > 253 || strings.HasPrefix(name, ".") || strings.HasPrefix(name, "-") {
-		return false
-	}
-	for _, r := range name {
-		if !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '-' || r == '.') {
-			return false
-		}
-	}
-	return !strings.Contains(name, "..")
+	return len(name) <= 253 && handoffName.MatchString(name) && !strings.Contains(name, "..")
 }
 
 // Handoffs is where the secret parameters are handed over.
@@ -178,26 +185,56 @@ func HTTPClient(caFile string) (*http.Client, error) {
 	return &http.Client{Transport: transport, Timeout: 30 * time.Second}, nil
 }
 
-// Run seeds every secret of f. A failed secret does not stop the others; the errors are returned together.
+// Run seeds every secret of f. A failed secret does not stop the others; the errors are returned together. With
+// deleteHandoffs, the hand-offs go last: one is dropped once every secret naming it exists and seeded without an
+// error.
 func (c *Client) Run(ctx context.Context, f *File, handoffs Handoffs, deleteHandoffs bool) error {
+	if _, err := c.Token(); err != nil { // a token that does not read fails now, not after the wait
+		return err
+	}
 	if err := c.ready(ctx); err != nil {
 		return err
 	}
 	var errs []error
+	used := map[string]bool{} // a hand-off -> every secret naming it seeded from it, or over it
+	var order []string
 	for _, s := range f.Secrets {
-		if err := c.seed(ctx, s, handoffs, deleteHandoffs); err != nil {
+		read, err := c.seed(ctx, s, handoffs)
+		if err != nil {
 			errs = append(errs, fmt.Errorf("secret %q: %w", s.Name, err))
+		}
+		if s.Handoff == "" {
+			continue
+		}
+		if _, seen := used[s.Handoff]; !seen {
+			order = append(order, s.Handoff)
+			used[s.Handoff] = true
+		}
+		used[s.Handoff] = used[s.Handoff] && read && err == nil
+	}
+	if deleteHandoffs {
+		for _, h := range order {
+			if !used[h] {
+				continue
+			}
+			if err := handoffs.Delete(ctx, h); err != nil {
+				errs = append(errs, fmt.Errorf("drop hand-off %q: %w", h, err))
+				continue
+			}
+			c.Log.Info("seed: hand-off dropped", "handoff", h)
 		}
 	}
 	return errors.Join(errs...)
 }
 
-// ready waits for the service to answer whoami, and checks the seed is an administrator of every secret: only
-// one grants.
+// ready waits for the service to answer whoami as an administrator of every secret (only one grants). A service
+// still starting, or still serving the policy from before the seed's account was added (a rollout), is asked
+// again until the wait is over.
 func (c *Client) ready(ctx context.Context) error {
 	deadline := time.Now().Add(c.Wait)
 	for {
 		status, body, err := c.do(ctx, http.MethodGet, "/v1/whoami", nil, nil)
+		var last string
 		switch {
 		case err == nil && status == http.StatusOK:
 			var who struct {
@@ -208,21 +245,22 @@ func (c *Client) ready(ctx context.Context) error {
 			if err := json.Unmarshal(body, &who); err != nil {
 				return fmt.Errorf("whoami: %w", err)
 			}
-			if who.Permissions.Create != true {
-				return errors.New("the seed's identity is not an administrator of every secret (policy.admins): " +
-					"only one creates any type and grants")
+			if who.Permissions.Create == true {
+				return nil
 			}
-			return nil
+			last = "the seed's identity is not an administrator of every secret (policy.admins): only one creates " +
+				"any type and grants"
 		case err == nil && !retryable(status):
 			return fmt.Errorf("whoami: %s", problemOf(status, body))
+		case err == nil:
+			last = problemOf(status, body)
+		default:
+			last = err.Error()
 		}
 		if time.Now().After(deadline) {
-			if err != nil {
-				return fmt.Errorf("the service did not answer in %s: %w", c.Wait, err)
-			}
-			return fmt.Errorf("the service did not answer in %s: %s", c.Wait, problemOf(status, body))
+			return fmt.Errorf("the service did not answer as wanted in %s: %s", c.Wait, last)
 		}
-		c.Log.Info("seed: waiting for the service")
+		c.Log.Info("seed: waiting for the service", "reason", last)
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
@@ -236,50 +274,66 @@ func retryable(status int) bool {
 		status == http.StatusGatewayTimeout || status == http.StatusTooManyRequests
 }
 
-func (c *Client) seed(ctx context.Context, s Secret, handoffs Handoffs, deleteHandoffs bool) error {
+// seed writes one secret if absent and makes its seed: grants the file's. read is whether its hand-off was given
+// and the secret exists now: only then may the hand-off go.
+func (c *Client) seed(ctx context.Context, s Secret, handoffs Handoffs) (read bool, err error) {
 	path := "/v1/secrets/" + url.PathEscape(s.Name)
-	given, handedOver := true, false
+	given := true
 	var data map[string][]byte
 	if s.Handoff != "" {
-		var err error
 		if data, given, err = handoffs.Get(ctx, s.Handoff); err != nil {
-			return fmt.Errorf("hand-off %q: %w", s.Handoff, err)
+			return false, fmt.Errorf("hand-off %q: %w", s.Handoff, err)
 		}
-		handedOver = given
+		if given && len(data) == 0 {
+			// a placeholder, or an optional mount of a Secret not made: not given yet, never a secret of nothing
+			c.Log.Info("seed: its hand-off holds no key: not given yet", "secret", s.Name, "handoff", s.Handoff)
+			given = false
+		}
 	}
 	if given {
+		for _, k := range slices.Sorted(maps.Keys(s.Types)) {
+			if _, ok := data[k]; !ok && s.Handoff != "" {
+				// a key one hand-off holds and another not (a token or a header) - or a typo: said, never fatal
+				c.Log.Warn("seed: types names a key the hand-off does not hold", "secret", s.Name, "key", k)
+			}
+		}
 		body, err := secretBody(s, data)
 		if err != nil {
-			return err
+			return false, err
 		}
 		status, reply, err := c.do(ctx, http.MethodPut, path, body, map[string]string{"If-None-Match": "*"})
 		switch {
 		case err != nil:
-			return err
+			return false, err
 		case status == http.StatusCreated:
 			c.Log.Info("seed: created", "secret", s.Name)
 		case status == http.StatusPreconditionFailed:
-			c.Log.Info("seed: exists, left as it is", "secret", s.Name)
+			if s.Handoff != "" {
+				c.Log.Warn("seed: exists, left as it is - its hand-off is not used: rotate in tresor", "secret", s.Name,
+					"handoff", s.Handoff)
+			} else {
+				c.Log.Info("seed: exists, left as it is", "secret", s.Name)
+			}
 		default:
-			return fmt.Errorf("create: %s", problemOf(status, reply))
+			return false, fmt.Errorf("create: %s", problemOf(status, reply))
 		}
 	}
 	// the grants, once the secret exists: created now, or before (a hand-off dropped after its first seed)
 	status, reply, err := c.do(ctx, http.MethodGet, path+"/grants", nil, nil)
 	switch {
 	case err != nil:
-		return err
+		return false, err
 	case status == http.StatusNotFound && !given:
 		c.Log.Info("seed: its hand-off is not given yet: skipped", "secret", s.Name, "handoff", s.Handoff)
-		return nil
+		return false, nil
 	case status != http.StatusOK:
-		return fmt.Errorf("grants: %s", problemOf(status, reply))
+		return false, fmt.Errorf("grants: %s", problemOf(status, reply))
 	}
 	var grants []struct {
 		ID string `json:"id"`
 	}
 	if err := json.Unmarshal(reply, &grants); err != nil {
-		return fmt.Errorf("grants: %w", err)
+		return false, fmt.Errorf("grants: %w", err)
 	}
 	want := map[string]string{}
 	for _, principal := range s.Grants {
@@ -291,10 +345,10 @@ func (c *Client) seed(ctx context.Context, s Secret, handoffs Handoffs, deleteHa
 		}
 		status, reply, err := c.do(ctx, http.MethodDelete, path+"/grants/"+url.PathEscape(g.ID), nil, nil)
 		if err != nil {
-			return err
+			return false, err
 		}
 		if status != http.StatusNoContent && status != http.StatusNotFound {
-			return fmt.Errorf("drop grant %q: %s", g.ID, problemOf(status, reply))
+			return false, fmt.Errorf("drop grant %q: %s", g.ID, problemOf(status, reply))
 		}
 		c.Log.Info("seed: grant dropped", "secret", s.Name, "grant", g.ID)
 	}
@@ -303,22 +357,16 @@ func (c *Client) seed(ctx context.Context, s Secret, handoffs Handoffs, deleteHa
 		body, _ := json.Marshal(map[string]any{"principal": principal, "verbs": []string{"use"}})
 		status, reply, err := c.do(ctx, http.MethodPut, path+"/grants/"+url.PathEscape(id), body, nil)
 		if err != nil {
-			return err
+			return false, err
 		}
 		if status != http.StatusOK && status != http.StatusCreated {
-			return fmt.Errorf("grant %q: %s", id, problemOf(status, reply))
+			return false, fmt.Errorf("grant %q: %s", id, problemOf(status, reply))
 		}
 	}
 	if len(s.Grants) > 0 {
 		c.Log.Info("seed: grants applied", "secret", s.Name, "grants", len(s.Grants))
 	}
-	if deleteHandoffs && handedOver {
-		if err := handoffs.Delete(ctx, s.Handoff); err != nil {
-			return fmt.Errorf("drop hand-off %q: %w", s.Handoff, err)
-		}
-		c.Log.Info("seed: hand-off dropped", "secret", s.Name, "handoff", s.Handoff)
-	}
-	return nil
+	return given, nil
 }
 
 // secretBody is the PUT's {type, provider, scope, params, redact_keys, comment}: the file's parameters (the

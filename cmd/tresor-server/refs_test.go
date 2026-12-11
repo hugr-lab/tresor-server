@@ -286,3 +286,22 @@ func TestDocsCommandLines(t *testing.T) {
 		t.Fatalf("the docs' command lines: %d found, %v", n, err)
 	}
 }
+
+// runSeed refuses before any request what would make every hand-off one not given yet
+func TestRunSeedRefusesFirst(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "seed.yaml")
+	if err := os.WriteFile(file, []byte("secrets: [{name: a, type: http, handoff: h}]"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	base := seedArgs{url: "http://127.0.0.1:1", tokenFile: file, file: file, wait: time.Second}
+	if err := runSeed(base, log); err == nil || !strings.Contains(err.Error(), "-handoffs is not set") {
+		t.Fatalf("no -handoffs: %v", err)
+	}
+	notDir := base
+	notDir.handoffs = filepath.Join(dir, "absent")
+	if err := runSeed(notDir, log); err == nil || !strings.Contains(err.Error(), "-handoffs: not a directory") {
+		t.Fatalf("an absent directory: %v", err)
+	}
+}

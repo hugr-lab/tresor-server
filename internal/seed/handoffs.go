@@ -18,15 +18,22 @@ import (
 )
 
 // Kube hands over by Kubernetes Secrets of one namespace, read and dropped through the API: the dynamic client,
-// as the ref+k8s source (the typed one would link every built-in API type).
+// as the ref+k8s source (the typed one would link every built-in API type). A drop is of the Secret as read: one
+// changed or made again since is kept (409).
 type Kube struct {
 	Dyn       dynamic.Interface
 	Namespace string
+	read      map[string]metav1.Preconditions
+}
+
+// NewKube hands over by the Secrets of namespace.
+func NewKube(dyn dynamic.Interface, namespace string) *Kube {
+	return &Kube{Dyn: dyn, Namespace: namespace, read: map[string]metav1.Preconditions{}}
 }
 
 var secretsResource = schema.GroupVersionResource{Version: "v1", Resource: "secrets"}
 
-func (k Kube) Get(ctx context.Context, name string) (map[string][]byte, bool, error) {
+func (k *Kube) Get(ctx context.Context, name string) (map[string][]byte, bool, error) {
 	u, err := k.Dyn.Resource(secretsResource).Namespace(k.Namespace).Get(ctx, name, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
 		return nil, false, nil
@@ -47,11 +54,17 @@ func (k Kube) Get(ctx context.Context, name string) (map[string][]byte, bool, er
 		}
 		data[key] = b
 	}
+	uid, version := u.GetUID(), u.GetResourceVersion()
+	k.read[name] = metav1.Preconditions{UID: &uid, ResourceVersion: &version}
 	return data, true, nil
 }
 
-func (k Kube) Delete(ctx context.Context, name string) error {
-	err := k.Dyn.Resource(secretsResource).Namespace(k.Namespace).Delete(ctx, name, metav1.DeleteOptions{})
+func (k *Kube) Delete(ctx context.Context, name string) error {
+	var opts metav1.DeleteOptions
+	if pre, ok := k.read[name]; ok {
+		opts.Preconditions = &pre
+	}
+	err := k.Dyn.Resource(secretsResource).Namespace(k.Namespace).Delete(ctx, name, opts)
 	if err != nil && !apierrors.IsNotFound(err) {
 		return describe(err)
 	}
