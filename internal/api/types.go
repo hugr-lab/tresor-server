@@ -24,6 +24,7 @@ import (
 	"github.com/hugr-lab/tresor-server/internal/login"
 	"github.com/hugr-lab/tresor-server/internal/material"
 	"github.com/hugr-lab/tresor-server/internal/policy"
+	"github.com/hugr-lab/tresor-server/internal/sign"
 	"github.com/hugr-lab/tresor-server/internal/state"
 	"github.com/hugr-lab/tresor-server/internal/unwrap"
 )
@@ -199,8 +200,8 @@ func checkRuleType(typ string) error {
 		return errors.New("the type holds whitespace")
 	case strings.ToLower(typ) != typ:
 		return errors.New("the type is not in lower case: clients send a secret's type in lower case")
-	case strings.EqualFold(typ, login.Type) || unwrap.IsType(typ):
-		return fmt.Errorf("a rule gives no use on the service's own types (%s, %s)", login.Type, unwrap.Type)
+	case strings.EqualFold(typ, login.Type) || unwrap.IsType(typ) || sign.IsType(typ):
+		return fmt.Errorf("a rule gives no use on the service's own types (%s, %s, %s)", login.Type, unwrap.Type, sign.Type)
 	}
 	return nil
 }

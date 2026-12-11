@@ -283,8 +283,8 @@ func TestMintReservedForm(t *testing.T) {
 		"an escaped op of digits": `"mint++a-b_9://x"`,
 		"a typed escape":          `{"type":"VARCHAR","value":"mint++claim://sub"}`,
 		"a typed escape, varchar": `{"type":" varchar ","value":"mint++unwrap://x"}`,
-		"a typed sign":            `{"type":"VARCHAR","value":"mint+sign://key/k"}`,
-		"a bare sign":             `"mint+sign://key/k"`,
+		"a typed verify":          `{"type":"VARCHAR","value":"mint+verify://key/k"}`, // an operation not served
+		"a bare verify":           `"mint+verify://key/k"`,
 		"another spelling":        `"mint+Unwrap://key/backup"`,
 	} {
 		r := put(value)

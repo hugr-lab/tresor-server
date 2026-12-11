@@ -834,6 +834,14 @@ func serve(configPath string, log *slog.Logger) error {
 	}
 	opts := []api.Option{api.WithMaterial(resolver), api.WithAudit(audit.New(level, os.Stdout)),
 		api.WithExchangeAuth(exchange), api.WithIdentities(ids)}
+	// spec 045: Transit for the signing keys the service makes there, and those an operator made it may use
+	if cfg.Sign.KeysOr() == config.SignKeysTransit || len(cfg.Sign.Transit.Allow) > 0 {
+		v, err := vaultClient(cfg)
+		if err != nil {
+			return fmt.Errorf("sign: %w", err)
+		}
+		opts = append(opts, api.WithSignTransit(v))
+	}
 	var checker *health.Checker // made below: the console asks it at each request
 	if cfg.UI.On() {
 		c := api.Console{UI: consoleHandler(cfg), Version: version,

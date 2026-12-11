@@ -24,6 +24,7 @@ import (
 	"github.com/hugr-lab/tresor-server/internal/material"
 	"github.com/hugr-lab/tresor-server/internal/policy"
 	"github.com/hugr-lab/tresor-server/internal/refscheck"
+	"github.com/hugr-lab/tresor-server/internal/sign"
 	"github.com/hugr-lab/tresor-server/internal/state"
 	"github.com/hugr-lab/tresor-server/internal/unwrap"
 )
@@ -427,6 +428,31 @@ func (s *Server) adminParams(w http.ResponseWriter, r *http.Request) {
 				return nil, err // 503: the key record could not be read
 			}
 			return nil, fmt.Errorf("%w: %v", errInvalid, err)
+		}
+		if isSignKey(current) { // spec 045: a key record's keys, each parsed; redacted
+			if err := checkSignKeyRecord(params); err != nil {
+				return nil, fmt.Errorf("%w: %v", errInvalid, err)
+			}
+			redact = withKeys(redact, []string{sign.ParamKeys})
+		}
+		// sign (spec 045): what a secret signs with is set by a PUT; an edit keeps it
+		if _, made := sign.MadeOf(current.Hidden); made {
+			for _, k := range []string{sign.ParamAlgorithm, sign.ParamPublicKeys, sign.ParamRotation, sign.ParamContext} {
+				if string(current.Params[k]) != string(params[k]) {
+					return nil, fmt.Errorf("%w: %s of a key the service made changes by a replace (PUT), not an edit", errInvalid, k)
+				}
+			}
+			if fmt.Sprint(sign.Operations(current.Params)) != fmt.Sprint(sign.Operations(params)) {
+				return nil, fmt.Errorf("%w: an edit keeps mint+sign://generate", errInvalid)
+			}
+			dynamic = true // public_keys is made on each read
+		} else if plan, err := s.checkSign(r.Context(), callerOf(r), current.Type, params); err != nil {
+			if errors.Is(err, errKeyUnavailable) {
+				return nil, err
+			}
+			return nil, fmt.Errorf("%w: %v", errInvalid, err)
+		} else if plan != nil && plan.generate {
+			return nil, fmt.Errorf("%w: a key is made by a PUT of the secret, not an edit", errInvalid)
 		}
 		next := *current
 		next.Params, next.RedactKeys, next.Dynamic = params, redact, dynamic

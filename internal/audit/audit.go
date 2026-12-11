@@ -85,15 +85,18 @@ type Event struct {
 	Refs      []Ref     `json:"references,omitempty"`
 	// a mint's (spec 039): the operation's param, the key used (its certificate's thumbprint, its modulus' bits, the padding that served),
 	// the input's SHA-256 (sha256:<hex>) and the context it was sent with - never the key, the input or the value
-	Param      string            `json:"param,omitempty"`
-	Operation  string            `json:"operation,omitempty"` // the request's operation (unwrap), as sent when it is one by its form
-	Thumbprint string            `json:"thumbprint,omitempty"`
-	Bits       int               `json:"bits,omitempty"`
-	Padding    string            `json:"padding,omitempty"` // the padding that served: oaep-sha256, pkcs1v15
-	Input      string            `json:"input,omitempty"`
-	Context    map[string]string `json:"context,omitempty"`
-	TraceID    string            `json:"trace_id,omitempty"`
-	SpanID     string            `json:"span_id,omitempty"`
+	Param      string `json:"param,omitempty"`
+	Operation  string `json:"operation,omitempty"` // the request's operation (unwrap), as sent when it is one by its form
+	Thumbprint string `json:"thumbprint,omitempty"`
+	Bits       int    `json:"bits,omitempty"`
+	Padding    string `json:"padding,omitempty"` // the padding that served: oaep-sha256, pkcs1v15
+	// a sign's (spec 045, tresor specs/060): the key's fingerprint (sha256:<hex>) and the secret's algorithm
+	Key       string            `json:"key,omitempty"`
+	Algorithm string            `json:"algorithm,omitempty"`
+	Input     string            `json:"input,omitempty"`
+	Context   map[string]string `json:"context,omitempty"`
+	TraceID   string            `json:"trace_id,omitempty"`
+	SpanID    string            `json:"span_id,omitempty"`
 	// the caller's X-Correlation-Id (spec 040, tresor specs/055): a statement's id, as checked - for correlation only
 	CorrelationID string `json:"correlation_id,omitempty"`
 	RequestID     string `json:"request_id,omitempty"`
@@ -171,6 +174,8 @@ func record(e Event) otellog.Record {
 	add("tresor.operation", e.Operation)
 	add("tresor.thumbprint", e.Thumbprint)
 	add("tresor.padding", e.Padding)
+	add("tresor.key", e.Key)
+	add("tresor.algorithm", e.Algorithm)
 	add("tresor.input", e.Input)
 	for k, v := range e.Context {
 		add("tresor.context."+k, v)
