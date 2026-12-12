@@ -124,3 +124,14 @@ func TestAWSSource(t *testing.T) {
 		t.Fatalf("a made key as a reference's: %v", err)
 	}
 }
+
+// the service's own KMS keys (its KEK, its assertion keys) are never a reference's - by the ARN KMS answers
+func TestAWSSourceReserved(t *testing.T) {
+	k := signtest.NewKMS(t)
+	a, _ := Lookup("ecdsa-p256-sha256")
+	own := k.Add(types.KeySpecEccNistP256)
+	s := AWSSource{KMS: k, Allow: []string{"arn:aws:kms:"}, Reserved: []string{own}}
+	if _, err := s.Versions(context.Background(), own, a); !errors.Is(err, material.ErrKeyFault) {
+		t.Fatalf("the service's own key: %v", err)
+	}
+}

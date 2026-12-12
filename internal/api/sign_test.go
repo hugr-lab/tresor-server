@@ -17,6 +17,8 @@ import (
 	"strings"
 	"testing"
 
+	"cloud.google.com/go/kms/apiv1/kmspb"
+
 	"github.com/hugr-lab/tresor-server/internal/audit"
 	"github.com/hugr-lab/tresor-server/internal/sign"
 	"github.com/hugr-lab/tresor-server/internal/sign/signtest"
@@ -789,5 +791,62 @@ func TestSignAWS(t *testing.T) {
 	f.do("PUT", "/v1/secrets/stolen/grants/a", f.admin, `{"principal":"role:analysts","verbs":["use"]}`)
 	if r := f.do("POST", "/v1/secrets/stolen/mint", f.alice, mintSignBody(d, "")); r.status != 500 {
 		t.Fatalf("a made key through a reference: %s", r.brief())
+	}
+}
+
+// spec 046, Cloud KMS: a key made in the ring given whole, its versions as public_keys, signed by the version named;
+// no rotation; deleted as Cloud KMS allows (every version's destruction scheduled); a key made outside within the
+// allowlist; the service's ring never a reference's
+func TestSignGCP(t *testing.T) {
+	k := signtest.NewCloudKMS(t)
+	ring := "projects/tresor-test/locations/europe-west1/keyRings/tresor-sign"
+	f := newFixtureConfig(t, "", true, `sign: {keys: gcp, gcp: {project: tresor-test, location: europe-west1, keyring: tresor-sign}}
+`, WithSignMaker("gcp", sign.GCPMaker{KMS: k, KeyRing: ring}),
+		WithSignSource("gcp", sign.GCPSource{KMS: k, Allow: []sign.GCPAllow{{Project: "corp-keys", Keys: []string{"europe-west1/release/"}}}, Made: ring}))
+	if r := f.do("PUT", "/v1/secrets/g", f.admin, signSecret("ecdsa-p384-sha384", sign.GenerateRef, "")); r.status != 201 {
+		t.Fatal(r.brief())
+	}
+	f.do("PUT", "/v1/secrets/g/grants/a", f.admin, `{"principal":"role:analysts","verbs":["use"]}`)
+	a, _ := sign.Lookup("ecdsa-p384-sha384")
+	keys := publicKeysOf(t, f, "g", f.alice, a)
+	d := hashOf(crypto.SHA384, []byte("x"))
+	r := f.do("POST", "/v1/secrets/g/mint", f.alice, mintSignBody(d, keys[0].Fingerprint))
+	if r.status != 200 {
+		t.Fatal(r.brief())
+	}
+	sig, _ := base64.StdEncoding.DecodeString(r.json(t)["value"].(string))
+	if err := sign.Verify(a, keys[0], d, sig, ""); err != nil {
+		t.Fatal(err)
+	}
+	for name, body := range map[string]string{
+		"a rotation":               signSecret("ecdsa-p256-sha256", sign.GenerateRef, `,"rotation_period":"90d"`),
+		"an RSA Cloud KMS has not": signSecret("rsa-2048-pss-sha384", sign.GenerateRef, ""),
+	} {
+		if r := f.do("PUT", "/v1/secrets/no", f.admin, body); r.status != 422 {
+			t.Errorf("%s: %s", name, r.brief())
+		}
+	}
+	made := k.Keys()
+	if r := f.do("DELETE", "/v1/secrets/g", f.admin, ""); r.status != 204 {
+		t.Fatal(r.brief())
+	}
+	for _, st := range k.States(made[0]) {
+		if st.String() != "DESTROY_SCHEDULED" {
+			t.Fatalf("after delete: %v", k.States(made[0]))
+		}
+	}
+	// a key made outside, within the allowlist; the service's ring never a reference's
+	outside := k.Add("projects/corp-keys/locations/europe-west1/keyRings/release", "k2026", kmspb.CryptoKeyVersion_EC_SIGN_P384_SHA384)
+	vs, _ := sign.GCPSource{KMS: k}.Versions(context.Background(), outside, a)
+	one, _ := json.Marshal(map[string]any{"type": "VARCHAR[]", "value": []string{base64.StdEncoding.EncodeToString(vs[0].Public.DER)}})
+	if r := f.do("PUT", "/v1/secrets/attached", f.admin, signSecret("ecdsa-p384-sha384", "mint+sign://gcp/corp-keys/europe-west1/release/k2026", `,"public_keys":`+string(one))); r.status != 201 {
+		t.Fatal(r.brief())
+	}
+	f.do("PUT", "/v1/secrets/attached/grants/a", f.admin, `{"principal":"role:analysts","verbs":["use"]}`)
+	if r := f.do("POST", "/v1/secrets/attached/mint", f.alice, mintSignBody(d, "")); r.status != 200 {
+		t.Fatal(r.brief())
+	}
+	if r := f.do("PUT", "/v1/secrets/bad", f.admin, signSecret("ecdsa-p384-sha384", "mint+sign://gcp/tresor-test/europe-west1/tresor-sign/k1", `,"public_keys":`+string(one))); r.status != 422 {
+		t.Fatalf("the service's ring: %s", r.brief())
 	}
 }

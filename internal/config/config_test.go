@@ -964,3 +964,27 @@ func TestTypeScopedAdmins(t *testing.T) {
 		}
 	}
 }
+
+// spec 046: an allowlist entry of keys only admits keys, never every secret; the keys' syntax
+func TestSignKeyAllowlists(t *testing.T) {
+	a := AWSAllow{Allow: []AWSPrefixes{{Keys: []string{"alias/release-"}}}}
+	if prefixes, all := a.Prefixes(); all || len(prefixes) != 0 {
+		t.Fatalf("a keys-only entry admits secrets: %v %v", prefixes, all)
+	}
+	if got := a.KeyPrefixes(); len(got) != 1 || got[0] != "alias/release-" {
+		t.Fatalf("%v", got)
+	}
+	if (AWSAllow{Allow: []AWSPrefixes{{}}}).validate("material.aws") != nil {
+		t.Fatal("an empty entry (every secret) refused")
+	}
+	for _, bad := range []string{"", "../x", "key/x"} {
+		if (AWSAllow{Allow: []AWSPrefixes{{Keys: []string{bad}}}}).validate("material.aws") == nil {
+			t.Errorf("aws key %q accepted", bad)
+		}
+	}
+	for _, bad := range []string{"", "/x", "a/b/c/d", "x/../y"} {
+		if (GCPAllow{Allow: []GCPProject{{Project: "corp-keys", Keys: []string{bad}}}}).validate("material.gcp") == nil {
+			t.Errorf("gcp key %q accepted", bad)
+		}
+	}
+}

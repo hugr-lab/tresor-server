@@ -669,9 +669,12 @@ func materialResolver(cfg *config.Config) (*material.Resolver, error) {
 			if err != nil {
 				return nil, fmt.Errorf("material (%s): %w", s.Name, err)
 			}
-			allow := make([]gcpsm.Allow, len(s.GCPAllow.Allow))
-			for i, a := range s.GCPAllow.Allow {
-				allow[i] = gcpsm.Allow{Project: a.Project, Prefixes: a.Prefixes}
+			var allow []gcpsm.Allow
+			for _, a := range s.GCPAllow.Allow {
+				if len(a.Prefixes) == 0 && len(a.Keys) > 0 {
+					continue // an entry of keys only (spec 046) admits no secret
+				}
+				allow = append(allow, gcpsm.Allow{Project: a.Project, Prefixes: a.Prefixes})
 			}
 			sources = append(sources, traced.Source(gcpsm.New(sm, allow, s.GCPAllow.CacheTTL).Named(s.Name)))
 		}
@@ -697,6 +700,15 @@ func signStores(cfg *config.Config) ([]api.Option, error) {
 		}
 		opts = append(opts, api.WithSignMaker(config.SignKeysAzKV, sign.AzKVMaker{Ops: ops, HSM: v.HSM}))
 	}
+	// Cloud KMS: made keys in the key ring given whole
+	if g := cfg.Sign.GCP; g.KeyRing != "" {
+		c, err := gcpKMS(cfg)
+		if err != nil {
+			return nil, fmt.Errorf("sign.gcp: %w", err)
+		}
+		opts = append(opts, api.WithSignMaker(config.SignKeysGCP, sign.GCPMaker{KMS: sign.GCPClient{KeyManagementClient: c},
+			KeyRing: g.KeyRingName(), HSM: g.HSM}))
+	}
 	// AWS KMS: made keys found by their tag, in sign.aws.region (or aws.region)
 	if cfg.Sign.KeysOr() == config.SignKeysAWS || cfg.Sign.AWS.Region != "" {
 		a := cfg.AWS
@@ -716,7 +728,30 @@ func signStores(cfg *config.Config) ([]api.Option, error) {
 				if err != nil {
 					return nil, fmt.Errorf("material (%s): %w", s.Name, err)
 				}
-				opts = append(opts, api.WithSignSource(s.Name, sign.AWSSource{KMS: kms.NewFromConfig(ac), Allow: keys}))
+				reserved, _ := cfg.ServiceKMSKeys()
+				opts = append(opts, api.WithSignSource(s.Name, sign.AWSSource{KMS: kms.NewFromConfig(ac), Allow: keys, Reserved: reserved}))
+			}
+			continue
+		}
+		if s.Kind == "gcp" {
+			var allow []sign.GCPAllow
+			for _, a := range s.GCPAllow.Allow {
+				if len(a.Keys) > 0 {
+					allow = append(allow, sign.GCPAllow{Project: a.Project, Keys: a.Keys})
+				}
+			}
+			if len(allow) > 0 {
+				c, err := gcpKMS(cfg)
+				if err != nil {
+					return nil, fmt.Errorf("material (%s): %w", s.Name, err)
+				}
+				_, reserved := cfg.ServiceKMSKeys()
+				made := ""
+				if cfg.Sign.GCP.KeyRing != "" {
+					made = cfg.Sign.GCP.KeyRingName()
+				}
+				opts = append(opts, api.WithSignSource(s.Name, sign.GCPSource{KMS: sign.GCPClient{KeyManagementClient: c},
+					Allow: allow, Made: made, Reserved: reserved}))
 			}
 			continue
 		}

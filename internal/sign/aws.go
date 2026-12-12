@@ -256,6 +256,9 @@ var awsKeyRef = regexp.MustCompile(`^(arn:aws[a-z-]*:kms:[a-z0-9-]+:[0-9]{12}:(k
 type AWSSource struct {
 	KMS   AWSKMS
 	Allow []string
+	// Reserved are the service's own KMS keys (its KEK, its assertion keys), as configured: compared by the ARN KMS
+	// answers for each, so no alias or id of one passes.
+	Reserved []string
 }
 
 func (s AWSSource) Parse(where string) (string, error) {
@@ -270,7 +273,39 @@ func (s AWSSource) Parse(where string) (string, error) {
 	return "", errors.New("names a key outside the source's allowlist (allow[].keys)")
 }
 
+// reserved: the key is one of the service's own, by the ARN KMS answers for it and for each of them.
+func (s AWSSource) reserved(ctx context.Context, key string) error {
+	if len(s.Reserved) == 0 {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, awsTimeout)
+	defer cancel()
+	arnOf := func(k string) (string, error) {
+		d, err := s.KMS.DescribeKey(ctx, &kms.DescribeKeyInput{KeyId: &k})
+		if err != nil || d.KeyMetadata == nil {
+			return "", awsClassify(err, false)
+		}
+		return aws.ToString(d.KeyMetadata.Arn), nil
+	}
+	arn, err := arnOf(key)
+	if err != nil {
+		return err
+	}
+	for _, r := range s.Reserved {
+		if r == key || r == arn {
+			return fmt.Errorf("%w: the service's own key (its KEK, its client_auth key), never a reference's", material.ErrKeyFault)
+		}
+		if other, err := arnOf(r); err == nil && other == arn {
+			return fmt.Errorf("%w: the service's own key (its KEK, its client_auth key), never a reference's", material.ErrKeyFault)
+		}
+	}
+	return nil
+}
+
 func (s AWSSource) Versions(ctx context.Context, key string, a Algorithm) ([]Version, error) {
+	if err := s.reserved(ctx, key); err != nil {
+		return nil, err
+	}
 	// a key the service made serves only the secret it was made for (tresor specs/060)
 	if err := (AWSMaker{KMS: s.KMS}).owns(ctx, key); err == nil {
 		return nil, fmt.Errorf("%w: a key the service made, never a reference's", material.ErrKeyFault)

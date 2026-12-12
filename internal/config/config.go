@@ -231,8 +231,6 @@ type SignAWS struct {
 	Region string `yaml:"region"` // default aws.region
 }
 
-
-
 // SignGCP is the key ring given whole to the keys the service makes (spec 046).
 type SignGCP struct {
 	Project  string `yaml:"project"`
@@ -775,10 +773,13 @@ type GCPAllow struct {
 	CacheTTL time.Duration `yaml:"cache_ttl"`
 }
 
-// GCPProject is one project (its id or number), and the prefixes its secrets' names must start with (none: all).
+// GCPProject is one project (its id or number), and the prefixes its secrets' names must start with (none: all) -
+// and the Cloud KMS keys whose <location>/<keyring>/<key> starts with Keys that sign secrets may reference (spec
+// 046). An entry with keys and no prefixes admits keys only.
 type GCPProject struct {
 	Project  string   `yaml:"project"`
 	Prefixes []string `yaml:"prefixes"`
+	Keys     []string `yaml:"keys"`
 }
 
 // validate checks a Secret Manager allowlist; where names it in errors.
@@ -793,6 +794,11 @@ func (g GCPAllow) validate(where string) error {
 		for _, p := range a.Prefixes {
 			if !gcpSecretPrefix.MatchString(p) {
 				return fmt.Errorf("%s.allow[%d].prefixes: a secret name's start (letters, digits, _ or -)", where, i)
+			}
+		}
+		for _, k := range a.Keys {
+			if k == "" || strings.Contains(k, "..") || strings.HasPrefix(k, "/") || strings.Count(k, "/") > 2 {
+				return fmt.Errorf("%s.allow[%d].keys: the start of a Cloud KMS key's <location>/<keyring>/<key>", where, i)
 			}
 		}
 	}
@@ -838,6 +844,38 @@ var azkvKeyPrefix = regexp.MustCompile(`^[0-9A-Za-z-]{1,127}$`)
 
 // ServiceKeys are the service's own keys in Key Vault - its KEKs (current and previous) and the keys it signs its
 // client assertions with - as key URLs: never a key an unwrap may use (spec 039).
+// ServiceKMSKeys are the service's own keys in AWS KMS and Cloud KMS - its KEK and MAC key, the keys it signs its
+// client assertions with (client_auth: awskms, gcpkms) - which no sign reference may name (spec 046): a secret
+// signing with an assertion key would speak for the service to its identity provider.
+func (c *Config) ServiceKMSKeys() (aws, gcp []string) {
+	add := func(kind, key string) {
+		switch {
+		case key == "":
+		case kind == "awskms":
+			aws = append(aws, key)
+		case kind == "gcpkms":
+			gcp = append(gcp, key)
+		}
+	}
+	for _, k := range append([]KEK{c.Keys.Current()}, c.Keys.Previous...) {
+		add(k.Kind, k.Key)
+		add(k.Kind, k.MacKey)
+	}
+	var clients []*ExchangeClient
+	for _, is := range c.Issuers {
+		clients = append(clients, is.Exchange)
+	}
+	for _, id := range c.Dynamic.Identities {
+		clients = append(clients, id.Client)
+	}
+	for _, ex := range clients {
+		if ex != nil {
+			add(ex.ClientAuth, ex.Key)
+		}
+	}
+	return aws, gcp
+}
+
 func (c *Config) ServiceKeys() []string {
 	var out []string
 	for _, k := range append([]KEK{c.Keys.Current()}, c.Keys.Previous...) {
