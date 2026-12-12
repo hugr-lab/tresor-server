@@ -153,6 +153,18 @@ test('the microfrontend in a host on another origin', async ({ page }) => {
   await expect(page.locator('#slot .mfe-root')).toHaveAttribute('data-theme', 'dark')
 })
 
+test("a link to the create form fills in the type and the name (spec 047), in the host", async ({ page }) => {
+  await page.goto(`${env('E2E_HOST_URL')}/platform/tresor/create/secret?type=http&name=kista-token`)
+  await page.getByRole('button', { name: 'Sign in' }).click()
+  await login(page, 'anna', env('E2E_ADMIN_PW'))
+  const slot = page.locator('#slot')
+  await expect(slot.getByRole('textbox', { name: /^Name/ })).toHaveValue('kista-token')
+  await expect(slot.getByRole('combobox', { name: 'Secret type' })).toHaveValue('http')
+  // only filled in: still the administrator's to edit, and nothing was created
+  await slot.getByRole('textbox', { name: /^Name/ }).fill('kista-token-2')
+  await expect(slot.getByRole('heading', { name: 'kista-token-2' })).toBeVisible()
+})
+
 test("the platform's contract: its colours on the element, the token renewed, then the host told", async ({ page }) => {
   await page.goto(`${env('E2E_HOST_URL')}/platform/tresor/secrets`)
   await page.getByRole('button', { name: 'Sign in' }).click()

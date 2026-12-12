@@ -60,3 +60,4 @@ Research lives in the local, gitignored `design/` folder.
 | [044](044-seeded-secrets/spec.md) | seeded secrets in the deployment recipes: a Job creates them if absent through the API, with their grants | implemented |
 | [045](045-sign/spec.md) | `sign`: signatures by keys the service holds, and keys it makes (sealed or Transit; tresor specs/060) | implemented |
 | [046](046-sign-cloud-kms/spec.md) | `sign` with keys in Azure Key Vault, AWS KMS and Google Cloud KMS: attached, or made by the service | accepted |
+| [047](047-create-prefill/spec.md) | a link to the console's create form fills in the type and the name (`?type=…&name=…`) | accepted |

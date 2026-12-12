@@ -173,3 +173,16 @@ export function rebase(params: ShapeParam[], rows: Row[]): Row[] {
   }
   return [...fresh, ...added]
 }
+
+// prefillOf is what a link to the create form fills in (spec 047): ?type=<type>&name=<name>, each only when it is
+// one the form would take - a type's name as typed into the picker, a name of the form's own rule. Nothing more:
+// the form stays the administrator's to edit and to submit.
+export function prefillOf(search: string): { type?: string; name?: string } {
+  const q = new URLSearchParams(search)
+  const type = q.get('type')?.trim() ?? ''
+  const name = q.get('name') ?? ''
+  return {
+    ...(/^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(type) ? { type } : {}),
+    ...(/^\S(.*\S)?$/.test(name) && name.length <= 200 ? { name } : {}),
+  }
+}
