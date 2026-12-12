@@ -135,8 +135,20 @@ The KEK in Transit (`keys.kind: vault`) stays the operator's to rotate ([Encrypt
 - **Deleting the secret** deletes the key, waits for the deletion to complete, then purges it. If Key Vault refuses
   the purge (purge protection, or a role without the purge), the key stays recoverable until its retention ends, and
   the service logs that.
-- **Its role on that vault** (a custom role): `keys/create/action`, `keys/read`, `keys/sign/action`,
-  `keys/delete`, `keys/purge/action`, `keys/rotationpolicy/read` and `keys/rotationpolicy/write`.
+- **Its role on that vault** (a custom role): these data actions under `Microsoft.KeyVault/vaults/`:
+  `keys/create/action`, `keys/read`, `keys/sign/action`, `keys/delete`, `keys/purge/action`,
+  `keyrotationpolicies/read` and `keyrotationpolicies/write`.
+
+  ```json
+  {"Name": "tresor-sign", "Actions": [], "AssignableScopes": ["/subscriptions/<id>/resourceGroups/<group>"],
+   "DataActions": ["Microsoft.KeyVault/vaults/keys/create/action", "Microsoft.KeyVault/vaults/keys/read",
+     "Microsoft.KeyVault/vaults/keys/sign/action", "Microsoft.KeyVault/vaults/keys/delete",
+     "Microsoft.KeyVault/vaults/keys/purge/action", "Microsoft.KeyVault/vaults/keyrotationpolicies/read",
+     "Microsoft.KeyVault/vaults/keyrotationpolicies/write"]}
+  ```
+
+  Assign it to the service's identity on the vault itself.
+- **A key attached from another vault** needs `keys/read` and `keys/sign/action` on it (Key Vault Crypto User).
 
 ### AWS KMS
 
