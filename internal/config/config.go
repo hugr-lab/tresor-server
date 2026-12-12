@@ -200,9 +200,59 @@ func (m Mint) validate() error {
 // that a secret may reference.
 type Sign struct {
 	// Keys: sealed (the default) - its own store, sealed under the KEK; transit - Vault/OpenBao Transit, through
-	// the vault: connection. Neither a writer nor a secret names it (tresor specs/060).
+	// the vault: connection; azkv, aws, gcp - Key Vault, AWS KMS, Cloud KMS, with the service's identity there
+	// (spec 046). Neither a writer nor a secret names it (tresor specs/060).
 	Keys    string      `yaml:"keys"`
 	Transit SignTransit `yaml:"transit"`
+	AzKV    SignAzKV    `yaml:"azkv"`
+	AWS     SignAWS     `yaml:"aws"`
+	GCP     SignGCP     `yaml:"gcp"`
+}
+
+// SignAzKV is the Key Vault given whole to the keys the service makes (spec 046): Key Vault's RBAC scopes a vault or
+// a key, never a name, so the vault is the service's.
+type SignAzKV struct {
+	Vault string `yaml:"vault"` // its name, or https://<name>.vault.azure.net/
+	HSM   bool   `yaml:"hsm"`   // RSA-HSM / EC-HSM keys (a Premium vault)
+}
+
+// VaultName is sign.azkv.vault's name, in lower case.
+func (a SignAzKV) VaultName() string {
+	v := strings.ToLower(strings.TrimSpace(a.Vault))
+	v = strings.TrimPrefix(v, "https://")
+	v, _, _ = strings.Cut(v, "/")
+	v, _, _ = strings.Cut(v, ".")
+	return v
+}
+
+// SignAWS is where the service makes its KMS keys (spec 046): its region; the keys are found by their tag,
+// tresor-sign, which its IAM policy is conditioned on.
+type SignAWS struct {
+	Region string `yaml:"region"` // required with sign.keys aws: kept while the service holds keys it made there
+	// Tag is the value of the tag tresor-sign on the keys it makes (default "true"): a deployment's own, so two
+	// deployments in one account never take each other's keys, and its IAM policy is conditioned on it.
+	Tag string `yaml:"tag"`
+}
+
+// TagOr is sign.aws.tag, or "true".
+func (a SignAWS) TagOr() string {
+	if a.Tag == "" {
+		return "true"
+	}
+	return a.Tag
+}
+
+// SignGCP is the key ring given whole to the keys the service makes (spec 046).
+type SignGCP struct {
+	Project  string `yaml:"project"`
+	Location string `yaml:"location"`
+	KeyRing  string `yaml:"keyring"`
+	HSM      bool   `yaml:"hsm"` // protection level HSM
+}
+
+// KeyRingName is the key ring's resource name.
+func (g SignGCP) KeyRingName() string {
+	return "projects/" + g.Project + "/locations/" + g.Location + "/keyRings/" + g.KeyRing
 }
 
 // SignTransit is Transit for signing keys: the mount and the name prefix of the keys the service makes there (its
@@ -223,6 +273,9 @@ type SignTransitKey struct {
 const (
 	SignKeysSealed  = "sealed"
 	SignKeysTransit = "transit"
+	SignKeysAzKV    = "azkv"
+	SignKeysAWS     = "aws"
+	SignKeysGCP     = "gcp"
 )
 
 // KeysOr is sign.keys, or sealed.
@@ -249,6 +302,15 @@ func (t SignTransit) PrefixOr() string {
 	return t.Prefix
 }
 
+// awsTagValue is a KMS tag's value.
+var awsTagValue = regexp.MustCompile(`^[A-Za-z0-9_.:/=+@ -]{1,256}$`)
+
+// azVaultName is a Key Vault's name; gcpName a location's or key ring's.
+var (
+	azVaultName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{1,22}[a-z0-9]$`)
+	gcpName     = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$`)
+)
+
 // transitName is a Transit mount's or key's name: a path segment.
 var transitName = regexp.MustCompile(`^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,127}$`)
 
@@ -256,12 +318,32 @@ func (c *Config) validateSign() error {
 	s := c.Sign
 	switch s.KeysOr() {
 	case SignKeysSealed, SignKeysTransit:
+	case SignKeysAzKV:
+		if !azVaultName.MatchString(s.AzKV.VaultName()) {
+			return errors.New("sign.azkv.vault: the Key Vault given to the service's keys (its name, 3 to 24 letters, digits or dashes)")
+		}
+	case SignKeysAWS:
+		if s.AWS.Region == "" {
+			return errors.New("sign.aws.region: where the service makes its KMS keys - kept set while it holds keys it made there")
+		}
+	case SignKeysGCP:
+		if s.GCP.KeyRing == "" {
+			return errors.New("sign.gcp: project, location and keyring - the key ring given to the service's keys")
+		}
 	default:
-		return errors.New("sign.keys is sealed (the default) or transit")
+		return errors.New("sign.keys is sealed (the default), transit, azkv, aws or gcp")
 	}
 	usesTransit := s.KeysOr() == SignKeysTransit || len(s.Transit.Allow) > 0
 	if usesTransit && c.Vault.Address == "" {
 		return errors.New("sign: Transit needs the vault: connection (vault.address)")
+	}
+	if g := s.GCP; g.KeyRing != "" || g.Project != "" {
+		if !gcpProject.MatchString(g.Project) || !gcpName.MatchString(g.Location) || !gcpName.MatchString(g.KeyRing) {
+			return errors.New("sign.gcp: project (its id, not its number), location and keyring - the key ring given to the service's keys")
+		}
+	}
+	if t := s.AWS.Tag; t != "" && !awsTagValue.MatchString(t) {
+		return errors.New("sign.aws.tag: a tag value (letters, digits, and _ . : / = + - @, 256 at most)")
 	}
 	if !transitName.MatchString(s.Transit.MountOr()) || s.Transit.MountOr() == ".." {
 		return errors.New("sign.transit.mount is a Transit mount's name")
@@ -535,6 +617,8 @@ type SourceAllow struct {
 	Project  string   `yaml:"project"` // gcp
 	Prefixes []string `yaml:"prefixes"`
 	Keys     []string `yaml:"keys"` // azkv: the keys an unwrap may use (spec 039)
+	// SignKeys: azkv, aws, gcp - the keys sign secrets may reference (spec 046), in the kind's syntax.
+	SignKeys []string `yaml:"sign_keys"`
 }
 
 // NamedSourceKinds are the kinds a named source may be: k8s is not one (another cluster would need a kubeconfig
@@ -545,6 +629,10 @@ var NamedSourceKinds = []string{"vault", "azkv", "aws", "gcp"}
 // password written to a kind's source never moves to another (spec 008).
 // "key" is the key record's (spec 039: mint+unwrap://key/<name>).
 var ReservedSourceNames = []string{"azkv", "k8s", "vault", "aws", "gcp", "key"}
+
+// signReservedSchemes are sign's own (specs 045, 046: mint+sign://generate, mint+sign://transit/<mount>/<key>): a
+// named source of either name holds no sign_keys (a 0.11.0 source of that name keeps working for references).
+var signReservedSchemes = []string{"generate", "transit"}
 
 // Source is a source with its connection resolved: a built-in section's (its name is its kind) or a named
 // one's, with the top-level vault: or azure: when it has none of its own.
@@ -585,11 +673,11 @@ func (c *Config) Source(scheme string) (Source, bool) {
 			case "vault":
 				s.VaultAllow.Allow = append(s.VaultAllow.Allow, VaultMount{Mount: a.Mount, Prefixes: a.Prefixes})
 			case "azkv":
-				s.AzKV.Allow = append(s.AzKV.Allow, AzKVAllow{Vault: a.Vault, Prefixes: a.Prefixes, Keys: a.Keys})
+				s.AzKV.Allow = append(s.AzKV.Allow, AzKVAllow{Vault: a.Vault, Prefixes: a.Prefixes, Keys: a.Keys, SignKeys: a.SignKeys})
 			case "aws":
-				s.AWSAllow.Allow = append(s.AWSAllow.Allow, AWSPrefixes{Prefixes: a.Prefixes})
+				s.AWSAllow.Allow = append(s.AWSAllow.Allow, AWSPrefixes{Prefixes: a.Prefixes, SignKeys: a.SignKeys})
 			case "gcp":
-				s.GCPAllow.Allow = append(s.GCPAllow.Allow, GCPProject{Project: a.Project, Prefixes: a.Prefixes})
+				s.GCPAllow.Allow = append(s.GCPAllow.Allow, GCPProject{Project: a.Project, Prefixes: a.Prefixes, SignKeys: a.SignKeys})
 			}
 		}
 		s.VaultAllow.CacheTTL, s.AzKV.CacheTTL, s.AzKV.DNSSuffix, s.AWSAllow.CacheTTL, s.GCPAllow.CacheTTL = n.CacheTTL, n.CacheTTL, n.DNSSuffix, n.CacheTTL, n.CacheTTL
@@ -653,20 +741,32 @@ type AWSAllow struct {
 	CacheTTL time.Duration `yaml:"cache_ttl"`
 }
 
-// AWSPrefixes is one entry: the prefixes secrets' names must start with (none: all).
+// AWSPrefixes is one entry: the prefixes secrets' names must start with (none: all), and the KMS keys whose names
+// start with SignKeys - a key id, alias/<name>, or an ARN's start - that sign secrets may reference (spec 046). An
+// entry of sign_keys only admits keys only.
 type AWSPrefixes struct {
 	Prefixes []string `yaml:"prefixes"`
+	SignKeys []string `yaml:"sign_keys"`
 }
 
 // Prefixes are the allowlist's prefixes, and whether an entry admits every secret.
 func (a AWSAllow) Prefixes() (prefixes []string, all bool) {
 	for _, e := range a.Allow {
-		if len(e.Prefixes) == 0 {
+		if len(e.Prefixes) == 0 && len(e.SignKeys) == 0 {
 			all = true
 		}
 		prefixes = append(prefixes, e.Prefixes...)
 	}
 	return prefixes, all
+}
+
+// SignKeyPrefixes are the KMS keys the allowlist admits for sign (spec 046).
+func (a AWSAllow) SignKeyPrefixes() []string {
+	var out []string
+	for _, e := range a.Allow {
+		out = append(out, e.SignKeys...)
+	}
+	return out
 }
 
 // validate checks a Secrets Manager allowlist; where names it in errors.
@@ -678,6 +778,11 @@ func (a AWSAllow) validate(where string) error {
 		for _, p := range e.Prefixes {
 			if p == "" || strings.HasPrefix(p, "arn:") {
 				return fmt.Errorf("%s.allow[%d].prefixes: a secret name's start (duckdb/), not an ARN", where, i)
+			}
+		}
+		for _, k := range e.SignKeys {
+			if k == "" || strings.Contains(k, "..") || (!strings.HasPrefix(k, "arn:aws") && !strings.HasPrefix(k, "alias/") && strings.Contains(k, "/")) {
+				return fmt.Errorf("%s.allow[%d].sign_keys: a KMS key's start - its id, alias/<name>, or an ARN's", where, i)
 			}
 		}
 	}
@@ -695,10 +800,13 @@ type GCPAllow struct {
 	CacheTTL time.Duration `yaml:"cache_ttl"`
 }
 
-// GCPProject is one project (its id or number), and the prefixes its secrets' names must start with (none: all).
+// GCPProject is one project (its id or number), and the prefixes its secrets' names must start with (none: all) -
+// and the Cloud KMS keys whose <location>/<keyring>/<key> starts with SignKeys that sign secrets may reference (spec
+// 046). An entry of sign_keys only admits keys only.
 type GCPProject struct {
 	Project  string   `yaml:"project"`
 	Prefixes []string `yaml:"prefixes"`
+	SignKeys []string `yaml:"sign_keys"`
 }
 
 // validate checks a Secret Manager allowlist; where names it in errors.
@@ -713,6 +821,11 @@ func (g GCPAllow) validate(where string) error {
 		for _, p := range a.Prefixes {
 			if !gcpSecretPrefix.MatchString(p) {
 				return fmt.Errorf("%s.allow[%d].prefixes: a secret name's start (letters, digits, _ or -)", where, i)
+			}
+		}
+		for _, k := range a.SignKeys {
+			if k == "" || strings.Contains(k, "..") || strings.HasPrefix(k, "/") || strings.Count(k, "/") > 2 {
+				return fmt.Errorf("%s.allow[%d].sign_keys: the start of a Cloud KMS key's <location>/<keyring>/<key>", where, i)
 			}
 		}
 	}
@@ -751,13 +864,48 @@ type AzKVAllow struct {
 	Vault    string   `yaml:"vault"`
 	Prefixes []string `yaml:"prefixes"`
 	Keys     []string `yaml:"keys"`
+	// SignKeys are the keys' name starts sign secrets may reference (spec 046) - apart from unwrap's keys, so a
+	// 0.11.0 setting keeps its meaning. An entry of sign_keys only admits no secret.
+	SignKeys []string `yaml:"sign_keys"`
 }
 
 // azkvKeyPrefix is the start of a Key Vault key's name: letters, digits and dashes
 var azkvKeyPrefix = regexp.MustCompile(`^[0-9A-Za-z-]{1,127}$`)
 
+// ServiceKMSKeys are the service's own keys in AWS KMS and Cloud KMS - its KEK and MAC key, the keys it signs its
+// client assertions with (client_auth: awskms, gcpkms) - which no sign reference may name (spec 046): a secret
+// signing with an assertion key would speak for the service to its identity provider.
+func (c *Config) ServiceKMSKeys() (aws, gcp []string) {
+	add := func(kind, key string) {
+		switch {
+		case key == "":
+		case kind == "awskms":
+			aws = append(aws, key)
+		case kind == "gcpkms":
+			gcp = append(gcp, key)
+		}
+	}
+	for _, k := range append([]KEK{c.Keys.Current()}, c.Keys.Previous...) {
+		add(k.Kind, k.Key)
+		add(k.Kind, k.MacKey)
+	}
+	var clients []*ExchangeClient
+	for _, is := range c.Issuers {
+		clients = append(clients, is.Exchange)
+	}
+	for _, id := range c.Dynamic.Identities {
+		clients = append(clients, id.Client)
+	}
+	for _, ex := range clients {
+		if ex != nil {
+			add(ex.ClientAuth, ex.Key)
+		}
+	}
+	return aws, gcp
+}
+
 // ServiceKeys are the service's own keys in Key Vault - its KEKs (current and previous) and the keys it signs its
-// client assertions with - as key URLs: never a key an unwrap may use (spec 039).
+// client assertions with - as key URLs: never a key an unwrap or a sign may use (specs 039, 046).
 func (c *Config) ServiceKeys() []string {
 	var out []string
 	for _, k := range append([]KEK{c.Keys.Current()}, c.Keys.Previous...) {
@@ -1732,6 +1880,11 @@ func (kv AzKV) validate(where string) error {
 				return fmt.Errorf("%s.allow[%d].keys: the start of a key's name, 1 to 127 letters, digits or dashes", where, i)
 			}
 		}
+		for _, p := range a.SignKeys {
+			if !azkvKeyPrefix.MatchString(p) {
+				return fmt.Errorf("%s.allow[%d].sign_keys: the start of a key's name, 1 to 127 letters, digits or dashes", where, i)
+			}
+		}
 	}
 	if kv.CacheTTL < 0 || kv.CacheTTL > 5*time.Minute {
 		return fmt.Errorf("%s.cache_ttl is 0 to 5m: the longest a value may be read stale", where)
@@ -1764,6 +1917,14 @@ func (c *Config) validateSources() error {
 		where = "material.sources[" + n.Name + "]"
 		if n.Kind != "azkv" && slices.ContainsFunc(n.Allow, func(a SourceAllow) bool { return len(a.Keys) > 0 }) {
 			return fmt.Errorf("%s.allow[].keys: the keys an unwrap may use are an azkv source's (spec 039)", where)
+		}
+		if slices.ContainsFunc(n.Allow, func(a SourceAllow) bool { return len(a.SignKeys) > 0 }) {
+			switch {
+			case n.Kind == "vault":
+				return fmt.Errorf("%s.allow[].sign_keys: a sign secret's Transit keys are sign.transit.allow's (spec 045)", where)
+			case slices.Contains(signReservedSchemes, n.Name):
+				return fmt.Errorf("%s.allow[].sign_keys: mint+sign://%s is sign's own - name the source otherwise to sign with its keys", where, n.Name)
+			}
 		}
 		s, _ := c.Source(n.Name)
 		for i, a := range n.Allow {

@@ -35,14 +35,14 @@ func TestTransitSigns(t *testing.T) {
 					t.Fatalf("%s: %v", name, err)
 				}
 				vs, err := tr.Versions(ctx, key, a)
-				if err != nil || len(vs) != 1 || vs[0].Number != 1 {
+				if err != nil || len(vs) != 1 || vs[0].ID != "1" {
 					t.Fatalf("%s: %v %v", name, vs, err)
 				}
 				input := []byte("the message")
 				if a.Prehashed() {
 					input = digest(a.Hash, input)
 				}
-				sig, err := tr.Sign(ctx, key, 1, a, input)
+				sig, err := tr.Sign(ctx, key, "1", a, input)
 				if err != nil {
 					t.Fatalf("%s: %v", name, err)
 				}
@@ -91,13 +91,13 @@ func TestTransitVersions(t *testing.T) {
 			}
 			d := digest(crypto.SHA256, []byte("x"))
 			for _, v := range vs {
-				sig, err := tr.Sign(ctx, "k", v.Number, a, d)
+				sig, err := tr.Sign(ctx, "k", v.ID, a, d)
 				if err != nil || Verify(a, v.Public, d, sig, "") != nil {
-					t.Fatalf("version %d: %v", v.Number, err)
+					t.Fatalf("version %s: %v", v.ID, err)
 				}
 			}
 			s.Call(t, http.MethodPost, tr.Mount+"/keys/k/config", map[string]any{"min_decryption_version": 2}, nil)
-			if vs, err := tr.Versions(ctx, "k", a); err != nil || len(vs) != 1 || vs[0].Number != 2 {
+			if vs, err := tr.Versions(ctx, "k", a); err != nil || len(vs) != 1 || vs[0].ID != "2" {
 				t.Fatalf("after min_decryption_version: %v %v", vs, err)
 			}
 			if err := tr.SetRotation(ctx, "k", "30d"); err != nil {

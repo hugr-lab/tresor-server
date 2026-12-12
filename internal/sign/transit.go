@@ -137,12 +137,6 @@ func (t Transit) Delete(ctx context.Context, name string) error {
 	return classify(err)
 }
 
-// Version is a key's version that still signs, with its public half.
-type Version struct {
-	Number int
-	Public PublicKey
-}
-
 // Versions are the key's versions Transit still signs with (at or above min_encryption_version and
 // min_decryption_version), each with its public half checked against the algorithm - oldest first.
 func (t Transit) Versions(ctx context.Context, name string, a Algorithm) ([]Version, error) {
@@ -180,9 +174,9 @@ func (t Transit) Versions(ctx context.Context, name string, a Algorithm) ([]Vers
 		if err != nil {
 			return nil, fmt.Errorf("%w: version %d: %v", material.ErrKeyFault, n, err)
 		}
-		versions = append(versions, Version{Number: n, Public: pub})
+		versions = append(versions, Version{ID: strconv.Itoa(n), Public: pub, order: n})
 	}
-	sort.Slice(versions, func(i, j int) bool { return versions[i].Number < versions[j].Number })
+	sort.Slice(versions, func(i, j int) bool { return versions[i].order < versions[j].order })
 	if len(versions) == 0 {
 		return nil, fmt.Errorf("%w: no version signs", material.ErrKeyGone)
 	}
@@ -219,11 +213,15 @@ func transitHash(h crypto.Hash) string {
 }
 
 // Sign signs input with exactly that version: a digest prehashed, or Ed25519's message.
-func (t Transit) Sign(ctx context.Context, name string, version int, a Algorithm, input []byte) ([]byte, error) {
+func (t Transit) Sign(ctx context.Context, name, version string, a Algorithm, input []byte) ([]byte, error) {
 	if t.V == nil {
 		return nil, errNotConnected
 	}
-	body := map[string]any{"input": base64.StdEncoding.EncodeToString(input), "key_version": version}
+	n, err := strconv.Atoi(version)
+	if err != nil || n < 1 {
+		return nil, fmt.Errorf("%w: not a Transit version", material.ErrKeyGone)
+	}
+	body := map[string]any{"input": base64.StdEncoding.EncodeToString(input), "key_version": n}
 	switch a.Kind {
 	case KindRSAPKCS1:
 		body["prehashed"], body["hash_algorithm"], body["signature_algorithm"] = true, transitHash(a.Hash), "pkcs1v15"
@@ -247,7 +245,7 @@ func (t Transit) Sign(ctx context.Context, name string, version int, a Algorithm
 	}
 	// vault:v<N>:<base64>
 	parts := strings.SplitN(out.Data.Signature, ":", 3)
-	if len(parts) != 3 || parts[1] != "v"+strconv.Itoa(version) {
+	if len(parts) != 3 || parts[1] != "v"+version {
 		return nil, fmt.Errorf("%w: a signature by another version, or of another form", material.ErrKeyFault)
 	}
 	sig, err := base64.StdEncoding.DecodeString(parts[2])

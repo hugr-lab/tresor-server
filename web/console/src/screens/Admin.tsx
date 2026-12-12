@@ -372,19 +372,26 @@ interface SigningSecret {
   name: string
   type: string
   algorithm: string
-  store: 'sealed' | 'transit' | 'record' | 'transit-outside'
+  store: string // sealed, transit, azkv, aws, gcp (made by the service); record; <source>-outside (spec 046)
   where?: string
   rotation_period?: string
-  keys?: { key: string; public_key: string; version?: number; held?: boolean }[]
+  keys?: { key: string; public_key: string; version?: string; held?: boolean }[]
   error?: string
 }
 
-const storeText: Record<SigningSecret['store'], string> = {
+const storeText: Record<string, string> = {
   sealed: 'made by the service, sealed in its store',
   transit: 'made by the service in Transit',
+  azkv: 'made by the service in Azure Key Vault',
+  aws: 'made by the service in AWS KMS',
+  gcp: 'made by the service in Google Cloud KMS',
   record: 'a key record',
   'transit-outside': 'a Transit key made outside',
 }
+
+/** the store's words: a made key's, or a key made outside in a source (<source>-outside) */
+const storeLabel = (store: string) =>
+  storeText[store] ?? (store.endsWith('-outside') ? `a key made outside, in source ${store.slice(0, -'-outside'.length)}` : store)
 
 /** spec 045: every sign secret, where its keys are and their public halves - read only: Transit rotates its own
  * keys (rotation_period), and without Transit a new key is a new secret */
@@ -411,7 +418,7 @@ export function SigningKeys() {
           <div className="flex flex-wrap items-baseline gap-3">
             <Link to={`/secrets/${encodeURIComponent(s.name)}`} className="font-mono text-[15px] font-semibold">{s.name}</Link>
             <span className="chip bg-soft font-mono">{s.algorithm}</span>
-            <span className="text-[13px] text-muted">{storeText[s.store]}{s.where ? ` · ${s.where}` : ''}</span>
+            <span className="text-[13px] text-muted">{storeLabel(s.store)}{s.where ? ` · ${s.where}` : ''}</span>
             {s.rotation_period && <span className="chip bg-soft">rotates every {s.rotation_period}</span>}
           </div>
           {s.error && <span className="rounded-sm bg-danger-soft px-3 py-2 text-[13px] text-danger"><CircleAlert size={14} aria-hidden /> {s.error}</span>}
@@ -420,7 +427,7 @@ export function SigningKeys() {
               <li key={k.key} className="flex flex-col gap-1 rounded-md bg-soft px-3.5 py-2">
                 <span className="flex flex-wrap items-center gap-2">
                   <span className="break-all font-mono text-[13px]">{k.key}</span>
-                  {k.version != null && k.version > 0 && <span className="text-[12px] text-muted">version {k.version}</span>}
+                  {k.version && <span className="break-all text-[12px] text-muted">version {k.version}</span>}
                   {k.held === false && <span className="text-[12px] font-semibold text-danger">the key record does not hold its private half</span>}
                 </span>
                 <span className="break-all font-mono text-[11px] text-muted">{k.public_key}</span>

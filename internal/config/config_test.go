@@ -964,3 +964,86 @@ func TestTypeScopedAdmins(t *testing.T) {
 		}
 	}
 }
+
+// spec 046: an allowlist entry of keys only admits keys, never every secret; the keys' syntax
+func TestSignKeyAllowlists(t *testing.T) {
+	a := AWSAllow{Allow: []AWSPrefixes{{SignKeys: []string{"alias/release-"}}}}
+	if prefixes, all := a.Prefixes(); all || len(prefixes) != 0 {
+		t.Fatalf("a keys-only entry admits secrets: %v %v", prefixes, all)
+	}
+	if got := a.SignKeyPrefixes(); len(got) != 1 || got[0] != "alias/release-" {
+		t.Fatalf("%v", got)
+	}
+	if (AWSAllow{Allow: []AWSPrefixes{{}}}).validate("material.aws") != nil {
+		t.Fatal("an empty entry (every secret) refused")
+	}
+	for _, bad := range []string{"", "../x", "key/x"} {
+		if (AWSAllow{Allow: []AWSPrefixes{{SignKeys: []string{bad}}}}).validate("material.aws") == nil {
+			t.Errorf("aws key %q accepted", bad)
+		}
+	}
+	for _, bad := range []string{"", "/x", "a/b/c/d", "x/../y"} {
+		if (GCPAllow{Allow: []GCPProject{{Project: "corp-keys", SignKeys: []string{bad}}}}).validate("material.gcp") == nil {
+			t.Errorf("gcp key %q accepted", bad)
+		}
+	}
+	// unwrap's keys are not sign's: a 0.11.0 azkv entry of keys admits no sign key
+	kv := AzKV{Allow: []AzKVAllow{{Vault: "corp-kv", Keys: []string{"unwrap-"}, SignKeys: []string{"release-"}}}}
+	if err := kv.validate("material.azkv"); err != nil {
+		t.Fatal(err)
+	}
+	if (AzKV{Allow: []AzKVAllow{{Vault: "corp-kv", SignKeys: []string{"bad/x"}}}}).validate("material.azkv") == nil {
+		t.Error("a sign key's start with a slash accepted")
+	}
+	// sign_keys on a named source: aws, gcp, azkv - not vault, and not a source named as sign's own schemes
+	for name, src := range map[string]NamedSource{
+		"vault":    {Name: "corp", Kind: "vault", Allow: []SourceAllow{{Mount: "kv", SignKeys: []string{"x"}}}},
+		"transit":  {Name: "transit", Kind: "aws", Allow: []SourceAllow{{SignKeys: []string{"alias/x"}}}},
+		"generate": {Name: "generate", Kind: "aws", Allow: []SourceAllow{{SignKeys: []string{"alias/x"}}}},
+	} {
+		c := &Config{Material: Material{Sources: []NamedSource{src}}}
+		if c.validateSources() == nil {
+			t.Errorf("sign_keys on %s accepted", name)
+		}
+	}
+	c := &Config{AWS: AWS{Region: "eu-central-1"}, Material: Material{Sources: []NamedSource{{Name: "corp-aws", Kind: "aws", Allow: []SourceAllow{{SignKeys: []string{"alias/release-"}}}}}}}
+	if err := c.validateSources(); err != nil {
+		t.Fatal(err)
+	}
+	if s, _ := c.Source("corp-aws"); len(s.AWSAllow.SignKeyPrefixes()) != 1 {
+		t.Fatal("a named aws source's sign_keys dropped")
+	}
+	// a named source called transit keeps working for references (0.11.0)
+	c = &Config{AWS: AWS{Region: "eu-central-1"}, Material: Material{Sources: []NamedSource{{Name: "transit", Kind: "aws", Allow: []SourceAllow{{Prefixes: []string{"x"}}}}}}}
+	if err := c.validateSources(); err != nil {
+		t.Fatalf("a source named transit: %v", err)
+	}
+}
+
+// sign's stores: AWS needs its own region and takes a tag of the deployment's; Cloud KMS a project's id, not number
+func TestSignStores(t *testing.T) {
+	for name, s := range map[string]Sign{
+		"aws without a region": {Keys: SignKeysAWS},
+		"a bad tag":            {Keys: SignKeysAWS, AWS: SignAWS{Region: "eu-central-1", Tag: "a,b"}},
+		"a project number":     {Keys: SignKeysGCP, GCP: SignGCP{Project: "123456789012", Location: "europe-west1", KeyRing: "r"}},
+		"no key ring":          {Keys: SignKeysGCP, GCP: SignGCP{Project: "corp", Location: "europe-west1"}},
+	} {
+		c := &Config{Sign: s}
+		if c.validateSign() == nil {
+			t.Errorf("%s accepted", name)
+		}
+	}
+	for name, s := range map[string]Sign{
+		"aws":           {Keys: SignKeysAWS, AWS: SignAWS{Region: "eu-central-1", Tag: "prod-eu"}},
+		"gcp":           {Keys: SignKeysGCP, GCP: SignGCP{Project: "corp-keys", Location: "europe-west1", KeyRing: "tresor-sign"}},
+		"gcp kept, aws": {Keys: SignKeysAWS, AWS: SignAWS{Region: "eu-central-1"}, GCP: SignGCP{Project: "corp-keys", Location: "europe-west1", KeyRing: "r"}},
+	} {
+		c := &Config{Sign: s}
+		if err := c.validateSign(); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if (SignAWS{}).TagOr() != "true" {
+		t.Fatal("the default tag")
+	}
+}

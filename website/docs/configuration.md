@@ -223,15 +223,15 @@ Where references may read. See [References](references.md).
 
 | Setting | |
 | --- | --- |
-| `material.azkv.allow` | `[{vault: corp-vault, prefixes: [lake-, duckdb-], keys: [sql-backup]}]`: the vaults, the secret-name prefixes (none: all), and the prefixes of the keys an unwrap may use (`mint+unwrap://azkv/`, spec 039; none: no key). |
+| `material.azkv.allow` | `[{vault: corp-vault, prefixes: [lake-, duckdb-], keys: [sql-backup]}]`: the vaults, the secret-name prefixes (none: all), and the prefixes of the keys an unwrap may use (`mint+unwrap://azkv/`, spec 039; none: no key). `sign_keys`: the prefixes of the keys a sign secret may reference (spec 046). |
 | `material.azkv.cache_ttl` | Keep a value read for this long; default `0` (none), at most `5m`. |
 | `material.azkv.dns_suffix` | Another cloud's Key Vault suffix; default `.vault.azure.net`. |
 | `material.k8s.allow` | `[{namespace: data-team, prefixes: [duckdb-]}]`: the namespaces, and the Secret-name prefixes (none: all). |
 | `material.vault.allow` | `[{mount: secret, prefixes: [duckdb/]}]`: the KV v2 mounts, and the path prefixes (none: all). Needs `vault:`. |
 | `material.vault.cache_ttl` | Keep a value read for this long; default `0`, at most `5m`. |
-| `material.aws.allow` | `[{prefixes: [duckdb/]}]`: Secrets Manager names' prefixes (an entry with none: all). Needs `aws.region`. |
+| `material.aws.allow` | `[{prefixes: [duckdb/]}]`: Secrets Manager names' prefixes (an entry with none: all). Needs `aws.region`. `sign_keys`: the KMS keys a sign secret may reference (spec 046); an entry of `sign_keys` only admits no secret. |
 | `material.aws.cache_ttl` | Keep a value read for this long; default `0`, at most `5m`. |
-| `material.gcp.allow` | `[{project: corp-data, prefixes: [duckdb-]}]`: the projects (their ids, never numbers), and the secret-name prefixes (none: all). |
+| `material.gcp.allow` | `[{project: corp-data, prefixes: [duckdb-]}]`: the projects (their ids, never numbers), and the secret-name prefixes (none: all). `sign_keys`: starts of `<location>/<keyring>/<key>` a sign secret may reference (spec 046); an entry of `sign_keys` only admits no secret. |
 | `material.gcp.cache_ttl` | Keep a value read for this long; default `0`, at most `5m`. |
 | `material.sources` | Named sources (spec 008): `[{name, kind: vault \| azkv \| aws \| gcp, vault: {…}, azure: {identity, client_id, tenant_id}, aws: {region, role_arn}, allow, cache_ttl, dns_suffix}]`. `ref+<name>://`. See [Named sources](references.md#named-sources). |
 
@@ -365,12 +365,17 @@ Web pages that run tresor in DuckDB-wasm call the service from the browser, acro
 
 | Setting | |
 | --- | --- |
-| `sign.keys` | `sealed` (the default): the service's own store, each key sealed in its secret's row under the KEK. `transit`: Vault/OpenBao Transit, through the `vault:` connection. |
+| `sign.keys` | Where new keys are made. `sealed` (the default): the service's own store, each key sealed in its secret's row under the KEK. `transit`: Vault/OpenBao Transit, through the `vault:` connection. `azkv`, `aws`, `gcp`: Azure Key Vault, AWS KMS, Google Cloud KMS (spec 046). |
+| `sign.azkv` | `vault` (a name, or its URL) given whole to the keys the service makes; `hsm`: the `-HSM` kinds. The top-level `azure:` identity. |
+| `sign.aws` | `region`: where its keys are made, required with `sign.keys: aws`. Keep it set while keys made there remain. `tag`: the value of their tag `tresor-sign` (default `true`), one of the deployment's own. The top-level `aws:` identity. |
+| `sign.gcp` | `project` (its id, not its number), `location`, `keyring`: the key ring given whole; `hsm`: protection level HSM. The service's GCP identity. |
 | `sign.transit.mount` | The Transit mount the service makes keys in: unset, `transit`. |
 | `sign.transit.prefix` | The start of their names, which the service's Vault policy grants: unset, `tresor-sign-`. A reference never names one of these. |
 | `sign.transit.allow` | Transit keys made outside a secret may reference (`mint+sign://transit/<mount>/<key>`): `[{mount, prefixes}]`, no prefixes meaning every key of the mount. |
 
-The rate limit and `cache_ttl` are the mint's (`mint:` above).
+The rate limit and `cache_ttl` are the mint's (`mint:` above). Keys made outside in a cloud store are admitted by
+the references' allowlists (`sign_keys` in `material.azkv`, `material.aws`, `material.gcp` and named sources of those kinds):
+[Signing keys](signing.md#keys-made-outside).
 
 ### `audit`, `telemetry`
 

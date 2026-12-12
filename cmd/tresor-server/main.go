@@ -62,6 +62,7 @@ import (
 	"github.com/hugr-lab/tresor-server/internal/material/vaultkv"
 	"github.com/hugr-lab/tresor-server/internal/mint"
 	"github.com/hugr-lab/tresor-server/internal/rules"
+	"github.com/hugr-lab/tresor-server/internal/sign"
 	"github.com/hugr-lab/tresor-server/internal/state"
 	"github.com/hugr-lab/tresor-server/internal/state/kubestore"
 	"github.com/hugr-lab/tresor-server/internal/state/memory"
@@ -615,9 +616,12 @@ func materialResolver(cfg *config.Config) (*material.Resolver, error) {
 			if err != nil {
 				return nil, fmt.Errorf("material (%s): %w", s.Name, err)
 			}
-			allow := make([]azkvsource.Allow, len(s.AzKV.Allow))
-			for i, a := range s.AzKV.Allow {
-				allow[i] = azkvsource.Allow{Vault: a.Vault, Prefixes: a.Prefixes, Keys: a.Keys}
+			var allow []azkvsource.Allow
+			for _, a := range s.AzKV.Allow {
+				if len(a.Prefixes) == 0 && len(a.Keys) == 0 && len(a.SignKeys) > 0 {
+					continue // an entry of sign_keys only (spec 046) admits no secret
+				}
+				allow = append(allow, azkvsource.Allow{Vault: a.Vault, Prefixes: a.Prefixes, Keys: a.Keys})
 			}
 			sources = append(sources, traced.Source(azkvsource.New(allow, cred,
 				azkvsource.Options{DNSSuffix: s.AzKV.DNSSuffix, CacheTTL: s.AzKV.CacheTTL,
@@ -668,9 +672,12 @@ func materialResolver(cfg *config.Config) (*material.Resolver, error) {
 			if err != nil {
 				return nil, fmt.Errorf("material (%s): %w", s.Name, err)
 			}
-			allow := make([]gcpsm.Allow, len(s.GCPAllow.Allow))
-			for i, a := range s.GCPAllow.Allow {
-				allow[i] = gcpsm.Allow{Project: a.Project, Prefixes: a.Prefixes}
+			var allow []gcpsm.Allow
+			for _, a := range s.GCPAllow.Allow {
+				if len(a.Prefixes) == 0 && len(a.SignKeys) > 0 {
+					continue // an entry of sign_keys only (spec 046) admits no secret
+				}
+				allow = append(allow, gcpsm.Allow{Project: a.Project, Prefixes: a.Prefixes})
 			}
 			sources = append(sources, traced.Source(gcpsm.New(sm, allow, s.GCPAllow.CacheTTL).Named(s.Name)))
 		}
@@ -679,6 +686,136 @@ func materialResolver(cfg *config.Config) (*material.Resolver, error) {
 		return nil, nil
 	}
 	return material.New(sources...), nil
+}
+
+// signStores are the cloud key stores sign uses (spec 046): the place each kind's made keys are in (configured
+// whether or not sign.keys names it now: keys made there keep signing), and each source whose allowlist names keys.
+func signStores(cfg *config.Config) ([]api.Option, error) {
+	var opts []api.Option
+	if v := cfg.Sign.AzKV; v.Vault != "" {
+		cred, err := azureOf(cfg.Azure)
+		if err != nil {
+			return nil, fmt.Errorf("sign.azkv: %w", err)
+		}
+		ops, err := sign.AzKVClient(azkvURL(v.Vault, cfg.Material.AzKV.DNSSuffix), cred)
+		if err != nil {
+			return nil, fmt.Errorf("sign.azkv: %w", err)
+		}
+		opts = append(opts, api.WithSignMaker(config.SignKeysAzKV, sign.AzKVMaker{Ops: ops, HSM: v.HSM}))
+	}
+	// Cloud KMS: made keys in the key ring given whole
+	if g := cfg.Sign.GCP; g.KeyRing != "" {
+		c, err := gcpKMS(cfg)
+		if err != nil {
+			return nil, fmt.Errorf("sign.gcp: %w", err)
+		}
+		opts = append(opts, api.WithSignMaker(config.SignKeysGCP, sign.GCPMaker{KMS: sign.GCPClient{KeyManagementClient: c},
+			KeyRing: g.KeyRingName(), HSM: g.HSM}))
+	}
+	// AWS KMS: made keys found by their tag, in sign.aws.region - wired whenever it is set, so keys made there keep
+	// signing whatever sign.keys names; the account they are in, for the sources' tag check
+	madeAccount := ""
+	if cfg.Sign.AWS.Region != "" {
+		a := cfg.AWS
+		a.Region = cfg.Sign.AWS.Region
+		ac, err := awsOf(a)
+		if err != nil {
+			return nil, fmt.Errorf("sign.aws: %w", err)
+		}
+		id, err := sts.NewFromConfig(ac).GetCallerIdentity(context.Background(), &sts.GetCallerIdentityInput{})
+		if err != nil {
+			return nil, fmt.Errorf("sign.aws: the service's AWS account: %w", err)
+		}
+		madeAccount = aws.ToString(id.Account)
+		opts = append(opts, api.WithSignMaker(config.SignKeysAWS, sign.AWSMaker{KMS: kms.NewFromConfig(ac), Tag: cfg.Sign.AWS.TagOr()}))
+	}
+	for _, s := range cfg.Sources() {
+		if s.Kind == "aws" {
+			if keys := s.AWSAllow.SignKeyPrefixes(); len(keys) > 0 {
+				ac, err := awsOf(s.AWS)
+				if err != nil {
+					return nil, fmt.Errorf("material (%s): %w", s.Name, err)
+				}
+				reserved, _ := cfg.ServiceKMSKeys()
+				opts = append(opts, api.WithSignSource(s.Name, sign.AWSSource{KMS: kms.NewFromConfig(ac), Allow: keys, Reserved: reserved,
+					MadeAccount: madeAccount, Tag: cfg.Sign.AWS.TagOr()}))
+			}
+			continue
+		}
+		if s.Kind == "gcp" {
+			var allow []sign.GCPAllow
+			for _, a := range s.GCPAllow.Allow {
+				if len(a.SignKeys) > 0 {
+					allow = append(allow, sign.GCPAllow{Project: a.Project, Keys: a.SignKeys})
+				}
+			}
+			if len(allow) > 0 {
+				c, err := gcpKMS(cfg)
+				if err != nil {
+					return nil, fmt.Errorf("material (%s): %w", s.Name, err)
+				}
+				_, reserved := cfg.ServiceKMSKeys()
+				made := ""
+				if cfg.Sign.GCP.KeyRing != "" {
+					made = cfg.Sign.GCP.KeyRingName()
+				}
+				opts = append(opts, api.WithSignSource(s.Name, sign.GCPSource{KMS: sign.GCPClient{KeyManagementClient: c},
+					Allow: allow, Made: made, Reserved: reserved}))
+			}
+			continue
+		}
+		if s.Kind != "azkv" {
+			continue
+		}
+		var allow []sign.AzKVAllow
+		for _, a := range s.AzKV.Allow {
+			if len(a.SignKeys) > 0 { // sign's own keys, apart from unwrap's (a 0.11.0 setting keeps its meaning)
+				allow = append(allow, sign.AzKVAllow{Vault: a.Vault, Keys: a.SignKeys})
+			}
+		}
+		if len(allow) == 0 {
+			continue
+		}
+		cred, err := azureOf(s.Azure)
+		if err != nil {
+			return nil, fmt.Errorf("material (%s): %w", s.Name, err)
+		}
+		suffix := s.AzKV.DNSSuffix
+		var mu sync.Mutex
+		clients := map[string]sign.AzKVOps{} // one client a vault, kept: its challenge answered once
+		opts = append(opts, api.WithSignSource(s.Name, sign.AzKVSource{
+			Ops: func(vault string) (sign.AzKVOps, error) {
+				mu.Lock()
+				defer mu.Unlock()
+				if c := clients[vault]; c != nil {
+					return c, nil
+				}
+				c, err := sign.AzKVClient(azkvURL(vault, suffix), cred)
+				if err == nil {
+					clients[vault] = c
+				}
+				return c, err
+			},
+			Allow:    allow,
+			Reserved: sign.AzKVReserved(cfg.ServiceKeys()),
+			Made:     cfg.Sign.AzKV.VaultName(),
+		}))
+	}
+	return opts, nil
+}
+
+// azkvURL is a vault's URL: as given when it is one, else https://<name><suffix> (default .vault.azure.net).
+func azkvURL(vault, suffix string) string {
+	if strings.HasPrefix(vault, "https://") {
+		return strings.TrimSuffix(vault, "/")
+	}
+	if suffix == "" {
+		suffix = ".vault.azure.net"
+	}
+	if !strings.HasPrefix(suffix, ".") {
+		suffix = "." + suffix
+	}
+	return "https://" + strings.ToLower(vault) + suffix
 }
 
 // keyWrapper is the configured KEK, traced (spec 005).
@@ -842,6 +979,12 @@ func serve(configPath string, log *slog.Logger) error {
 		}
 		opts = append(opts, api.WithSignTransit(v))
 	}
+	// spec 046: the cloud stores - the places of the keys the service makes, and the sources' keys made outside
+	signOpts, err := signStores(cfg)
+	if err != nil {
+		return err
+	}
+	opts = append(opts, signOpts...)
 	var checker *health.Checker // made below: the console asks it at each request
 	if cfg.UI.On() {
 		c := api.Console{UI: consoleHandler(cfg), Version: version,

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -43,6 +44,8 @@ type Ref struct {
 	Record   string // mint+sign://key/<name>
 	Mount    string // mint+sign://transit/<mount>/<key>
 	Key      string
+	Scheme   string // mint+sign://<source>/<where>: a key in a configured source (spec 046)
+	Where    string
 }
 
 // Made: the service made (and keeps) the key.
@@ -55,6 +58,8 @@ func (r Ref) String() string {
 		return GenerateRef
 	case r.Record != "":
 		return RefPrefix + "key/" + r.Record
+	case r.Scheme != "":
+		return RefPrefix + r.Scheme + "/" + r.Where
 	}
 	return RefPrefix + "transit/" + r.Mount + "/" + r.Key
 }
@@ -78,9 +83,19 @@ func ParseRef(text string) (Ref, error) {
 		if ok && segment.MatchString(mount) && segment.MatchString(key) && mount != ".." && key != ".." {
 			return Ref{Mount: mount, Key: key}, nil
 		}
+		return Ref{}, errors.New("is no mint+sign://transit/<mount>/<key> reference")
 	}
-	return Ref{}, errors.New("is no mint+sign://generate, mint+sign://key/<name> nor mint+sign://transit/<mount>/<key> reference")
+	// spec 046: a key of a configured source - its kind's (azkv, aws, gcp) or a named one; the source reads where
+	if scheme, where, ok := strings.Cut(rest, "/"); ok && sourceName.MatchString(scheme) && where != "" {
+		return Ref{Scheme: scheme, Where: where}, nil
+	}
+	return Ref{}, errors.New("is no mint+sign://generate, mint+sign://key/<name>, mint+sign://transit/<mount>/<key> nor " +
+		"mint+sign://<source>/<key> reference")
 }
+
+// sourceName is a source's name, as the references' schemes are (material): a lower-case letter, then letters and
+// digits with single dashes.
+var sourceName = regexp.MustCompile(`^[a-z][a-z0-9]*(-[a-z0-9]+)*$`)
 
 // Operations are a secret's params holding a mint+sign:// reference (a string, or a typed VARCHAR), by name.
 func Operations(params map[string]json.RawMessage) map[string]string {
@@ -233,13 +248,19 @@ func RotationDuration(text string) (time.Duration, error) {
 // HiddenKey is the hidden param holding the key the service made for a secret (state.HiddenPrefix).
 const HiddenKey = state.HiddenPrefix + "sign"
 
-// Made is what the service keeps of a key it made: sealed (its PKCS#8 DER) or in Transit (where).
+// Made is what the service keeps of a key it made: sealed (its PKCS#8 DER), or where it is in a store - Transit
+// (mount, name), Key Vault (vault, name), AWS KMS (key: its ARN), Cloud KMS (key: its resource name).
 type Made struct {
-	Store   string `json:"store"` // sealed | transit
+	Store   string `json:"store"` // sealed | transit | azkv | aws | gcp
 	Private []byte `json:"private,omitempty"`
 	Mount   string `json:"mount,omitempty"`
+	Vault   string `json:"vault,omitempty"`
 	Name    string `json:"name,omitempty"`
+	Key     string `json:"key,omitempty"`
 }
+
+// The stores a made key may be in.
+var madeStores = []string{"sealed", "transit", "azkv", "aws", "gcp"}
 
 // MadeOf reads a secret's made key; false when it holds none.
 func MadeOf(hidden map[string]json.RawMessage) (Made, bool) {
@@ -248,7 +269,7 @@ func MadeOf(hidden map[string]json.RawMessage) (Made, bool) {
 		return Made{}, false
 	}
 	var m Made
-	if json.Unmarshal(raw, &m) != nil || (m.Store != "sealed" && m.Store != "transit") {
+	if json.Unmarshal(raw, &m) != nil || !slices.Contains(madeStores, m.Store) {
 		return Made{}, false
 	}
 	return m, true
