@@ -352,7 +352,7 @@ sign: {keys: transit, transit: {mount: `+mount+`}}
 			d := hashOf(crypto.SHA256, []byte("x"))
 			// rotated in Transit: the new version signs when named (read again on a miss), the old still does
 			s.Call(t, "POST", mount+"/keys/"+key+"/rotate", nil, nil)
-			f.srv.signLists.forget(mount + "/" + key)
+			f.srv.signLists.forget("transit:" + key)
 			after := publicKeysOf(t, f, "t", f.alice, a)
 			if len(after) != 2 || after[0].Fingerprint != keys[0].Fingerprint {
 				t.Fatalf("after the rotation: %d keys", len(after))

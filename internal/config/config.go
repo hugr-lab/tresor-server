@@ -200,9 +200,48 @@ func (m Mint) validate() error {
 // that a secret may reference.
 type Sign struct {
 	// Keys: sealed (the default) - its own store, sealed under the KEK; transit - Vault/OpenBao Transit, through
-	// the vault: connection. Neither a writer nor a secret names it (tresor specs/060).
+	// the vault: connection; azkv, aws, gcp - Key Vault, AWS KMS, Cloud KMS, with the service's identity there
+	// (spec 046). Neither a writer nor a secret names it (tresor specs/060).
 	Keys    string      `yaml:"keys"`
 	Transit SignTransit `yaml:"transit"`
+	AzKV    SignAzKV    `yaml:"azkv"`
+	AWS     SignAWS     `yaml:"aws"`
+	GCP     SignGCP     `yaml:"gcp"`
+}
+
+// SignAzKV is the Key Vault given whole to the keys the service makes (spec 046): Key Vault's RBAC scopes a vault or
+// a key, never a name, so the vault is the service's.
+type SignAzKV struct {
+	Vault string `yaml:"vault"` // its name, or https://<name>.vault.azure.net/
+	HSM   bool   `yaml:"hsm"`   // RSA-HSM / EC-HSM keys (a Premium vault)
+}
+
+// VaultName is sign.azkv.vault's name, in lower case.
+func (a SignAzKV) VaultName() string {
+	v := strings.ToLower(strings.TrimSpace(a.Vault))
+	v = strings.TrimPrefix(v, "https://")
+	v, _, _ = strings.Cut(v, "/")
+	v, _, _ = strings.Cut(v, ".")
+	return v
+}
+
+// SignAWS is where the service makes its KMS keys (spec 046): its region; the keys are found by their tag,
+// tresor-sign, which its IAM policy is conditioned on.
+type SignAWS struct {
+	Region string `yaml:"region"` // default aws.region
+}
+
+// SignGCP is the key ring given whole to the keys the service makes (spec 046).
+type SignGCP struct {
+	Project  string `yaml:"project"`
+	Location string `yaml:"location"`
+	KeyRing  string `yaml:"keyring"`
+	HSM      bool   `yaml:"hsm"` // protection level HSM
+}
+
+// KeyRingName is the key ring's resource name.
+func (g SignGCP) KeyRingName() string {
+	return "projects/" + g.Project + "/locations/" + g.Location + "/keyRings/" + g.KeyRing
 }
 
 // SignTransit is Transit for signing keys: the mount and the name prefix of the keys the service makes there (its
@@ -223,6 +262,9 @@ type SignTransitKey struct {
 const (
 	SignKeysSealed  = "sealed"
 	SignKeysTransit = "transit"
+	SignKeysAzKV    = "azkv"
+	SignKeysAWS     = "aws"
+	SignKeysGCP     = "gcp"
 )
 
 // KeysOr is sign.keys, or sealed.
@@ -249,6 +291,12 @@ func (t SignTransit) PrefixOr() string {
 	return t.Prefix
 }
 
+// azVaultName is a Key Vault's name; gcpName a project's, location's or key ring's.
+var (
+	azVaultName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{1,22}[a-z0-9]$`)
+	gcpName     = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$`)
+)
+
 // transitName is a Transit mount's or key's name: a path segment.
 var transitName = regexp.MustCompile(`^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,127}$`)
 
@@ -256,8 +304,21 @@ func (c *Config) validateSign() error {
 	s := c.Sign
 	switch s.KeysOr() {
 	case SignKeysSealed, SignKeysTransit:
+	case SignKeysAzKV:
+		if !azVaultName.MatchString(s.AzKV.VaultName()) {
+			return errors.New("sign.azkv.vault: the Key Vault given to the service's keys (its name, 3 to 24 letters, digits or dashes)")
+		}
+	case SignKeysAWS:
+		if s.AWS.Region == "" && c.AWS.Region == "" {
+			return errors.New("sign.aws.region (or aws.region): where the service makes its KMS keys")
+		}
+	case SignKeysGCP:
+		g := s.GCP
+		if !gcpName.MatchString(g.Project) || !gcpName.MatchString(g.Location) || !gcpName.MatchString(g.KeyRing) {
+			return errors.New("sign.gcp: project, location and keyring - the key ring given to the service's keys")
+		}
 	default:
-		return errors.New("sign.keys is sealed (the default) or transit")
+		return errors.New("sign.keys is sealed (the default), transit, azkv, aws or gcp")
 	}
 	usesTransit := s.KeysOr() == SignKeysTransit || len(s.Transit.Allow) > 0
 	if usesTransit && c.Vault.Address == "" {

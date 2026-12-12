@@ -47,19 +47,21 @@ var (
 
 // Server serves the protocol.
 type Server struct {
-	cfg       *config.Config
-	policy    *policy.Policy // the permission model (internal/policy)
-	verifier  *auth.Verifier
-	store     state.Store
-	log       *slog.Logger
-	now       func() time.Time
-	direct    directCache       // tokens minted for callers reading directly (specs/010)
-	mintLocks mintLocks         // one replica's renewals of a grant's token, per grant and audience
-	logins    loginCache        // what service logins got (spec 023), in this replica's memory
-	mintLimit mintLimiter       // the mints' token buckets (spec 039), in this replica's memory
-	keyParses unwrap.ParseCache // the keys the service reads, parsed (spec 039): a minute, in memory
-	signVault sign.Caller       // Transit for signing keys (spec 045); nil: not connected
-	signLists signLists         // Transit keys' public halves, a minute (spec 045)
+	cfg         *config.Config
+	policy      *policy.Policy // the permission model (internal/policy)
+	verifier    *auth.Verifier
+	store       state.Store
+	log         *slog.Logger
+	now         func() time.Time
+	direct      directCache            // tokens minted for callers reading directly (specs/010)
+	mintLocks   mintLocks              // one replica's renewals of a grant's token, per grant and audience
+	logins      loginCache             // what service logins got (spec 023), in this replica's memory
+	mintLimit   mintLimiter            // the mints' token buckets (spec 039), in this replica's memory
+	keyParses   unwrap.ParseCache      // the keys the service reads, parsed (spec 039): a minute, in memory
+	signVault   sign.Caller            // Transit for signing keys (spec 045); nil: not connected
+	signMakers  map[string]sign.Maker  // the places of the cloud stores it makes keys in, by kind (spec 046)
+	signSources map[string]sign.Source // the sources whose keys made outside a secret may use, by scheme (spec 046)
+	signLists   signLists              // Transit keys' public halves, a minute (spec 045)
 	// ekmAnswered is which version of an EKM key answered last, per key and thumbprint (spec 039, tresor specs/050)
 	ekmAnswered ekmMemory
 	// identities are dynamic.identities, made (spec 023): what a rule or a jwt_assertion login may use

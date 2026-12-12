@@ -10,7 +10,6 @@ package api
 import (
 	"context"
 	"crypto"
-	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -36,6 +35,86 @@ const signListTTL = time.Minute
 
 // WithSignTransit gives the server the Vault/OpenBao connection its signing keys in Transit use (spec 045).
 func WithSignTransit(v sign.Caller) Option { return func(s *Server) { s.signVault = v } }
+
+// WithSignMaker gives the server the place it makes signing keys in, of a kind (azkv, aws, gcp; spec 046): the
+// keys it made there keep signing whatever sign.keys names later.
+func WithSignMaker(kind string, m sign.Maker) Option {
+	return func(s *Server) {
+		if s.signMakers == nil {
+			s.signMakers = map[string]sign.Maker{}
+		}
+		s.signMakers[kind] = m
+	}
+}
+
+// WithSignSource gives the server a source whose keys made outside a secret may reference (spec 046):
+// mint+sign://<scheme>/<where>.
+func WithSignSource(scheme string, src sign.Source) Option {
+	return func(s *Server) {
+		if s.signSources == nil {
+			s.signSources = map[string]sign.Source{}
+		}
+		s.signSources[scheme] = src
+	}
+}
+
+// maker is the place of a kind the service makes signing keys in, or nil when it is not connected.
+func (s *Server) maker(kind string) sign.Maker {
+	if kind == config.SignKeysTransit {
+		if s.signVault == nil {
+			return nil
+		}
+		t := s.cfg.Sign.Transit
+		return sign.TransitMaker{Transit: sign.Transit{V: s.signVault, Mount: t.MountOr()}, Prefix: t.PrefixOr()}
+	}
+	return s.signMakers[kind]
+}
+
+// madeStore is the store a key the service made is in, and its name there - only the configured place of its kind
+// (a key named anywhere else, in a row from before control characters were refused in param names, is none of the
+// service's).
+func (s *Server) madeStore(m sign.Made) (sign.Maker, string, error) {
+	mk := s.maker(m.Store)
+	if mk == nil {
+		return nil, "", fmt.Errorf("%w: the key's store (%s) is not connected (sign:)", material.ErrKeyFault, m.Store)
+	}
+	outside := fmt.Errorf("%w: a made key outside the configured place of its store (sign.%s)", material.ErrKeyFault, m.Store)
+	switch m.Store {
+	case config.SignKeysTransit:
+		t := s.cfg.Sign.Transit
+		if m.Mount != t.MountOr() || !strings.HasPrefix(m.Name, t.PrefixOr()) {
+			return nil, "", outside
+		}
+		return mk, m.Name, nil
+	case config.SignKeysAzKV:
+		if !strings.EqualFold(m.Vault, s.cfg.Sign.AzKV.VaultName()) || m.Name == "" {
+			return nil, "", outside
+		}
+		return mk, m.Name, nil
+	case config.SignKeysGCP:
+		if !strings.HasPrefix(m.Key, s.cfg.Sign.GCP.KeyRingName()+"/cryptoKeys/") {
+			return nil, "", outside
+		}
+		return mk, m.Key, nil
+	case config.SignKeysAWS:
+		if m.Key == "" {
+			return nil, "", outside
+		}
+		return mk, m.Key, nil // the store checks the key's tag
+	}
+	return nil, "", outside
+}
+
+// madeIn is what the service keeps of a key it made in a store of kind, named key there.
+func (s *Server) madeIn(kind, key string) sign.Made {
+	switch kind {
+	case config.SignKeysTransit:
+		return sign.Made{Store: kind, Mount: s.cfg.Sign.Transit.MountOr(), Name: key}
+	case config.SignKeysAzKV:
+		return sign.Made{Store: kind, Vault: s.cfg.Sign.AzKV.VaultName(), Name: key}
+	}
+	return sign.Made{Store: kind, Key: key}
+}
 
 // isSignKey: a key record for sign (spec 045), never served - as an unwrap key record.
 func isSignKey(sec *state.Secret) bool { return sign.IsType(sec.Type) }
@@ -104,21 +183,23 @@ func (s *Server) checkSign(ctx context.Context, c *auth.Caller, typ string, para
 				return nil, errors.New("public_keys is not given beside mint+sign://generate: the service makes the key")
 			}
 		}
-		switch s.cfg.Sign.KeysOr() {
-		case config.SignKeysSealed:
+		kind := s.cfg.Sign.KeysOr()
+		if kind == config.SignKeysSealed {
 			if p.rotation != "" {
 				return nil, errors.New("rotation_period: the service's own key store does not rotate keys (a new key is a new secret)")
 			}
-		case config.SignKeysTransit:
-			if s.signVault == nil {
-				return nil, errors.New("the service's key store (Transit) is not connected")
-			}
-			if _, ok := sign.TransitType(alg); !ok {
-				return nil, fmt.Errorf("the service's key store makes no %s keys", alg.Name)
-			}
-			if p.signature != "" {
-				return nil, errors.New("signature_context: not with the service's key store in Transit (checked for the sealed store only)")
-			}
+			return p, nil
+		}
+		mk := s.maker(kind)
+		switch {
+		case mk == nil:
+			return nil, fmt.Errorf("the service's key store (%s) is not connected", kind)
+		case !mk.Serves(alg):
+			return nil, fmt.Errorf("the service's key store (%s) makes no %s keys", kind, alg.Name)
+		case p.rotation != "" && !mk.Rotates():
+			return nil, fmt.Errorf("rotation_period: the service's key store (%s) does not rotate its keys (a new key is a new secret)", kind)
+		case p.signature != "":
+			return nil, fmt.Errorf("signature_context: not with the service's key store in %s (the sealed store signs with one)", kind)
 		}
 		return p, nil
 	}
@@ -138,14 +219,24 @@ func (s *Server) checkSign(ctx context.Context, c *auth.Caller, typ string, para
 	if p.ref.Record != "" {
 		return p, s.checkSignRecord(ctx, c, p.param, p.ref.Record)
 	}
+	if p.signature != "" {
+		return nil, errors.New("signature_context: not with a key in a key store (the sealed store signs with one)")
+	}
+	if p.ref.Scheme != "" { // spec 046: a key of a configured source, within its allowlist
+		src := s.signSources[p.ref.Scheme]
+		if src == nil {
+			return nil, fmt.Errorf("parameter %q: %q is no source whose keys sign (azkv, aws, gcp, or a named one of theirs)", p.param, p.ref.Scheme)
+		}
+		if _, err := src.Parse(p.ref.Where); err != nil {
+			return nil, fmt.Errorf("parameter %q %v", p.param, err)
+		}
+		return p, nil
+	}
 	if s.signVault == nil {
 		return nil, fmt.Errorf("parameter %q: Transit is not connected (sign.transit)", p.param)
 	}
 	if !s.signTransitAdmits(p.ref) {
 		return nil, fmt.Errorf("parameter %q names a Transit key the configuration does not admit (sign.transit.allow)", p.param)
-	}
-	if signature := p.signature; signature != "" {
-		return nil, errors.New("signature_context: not with a key in Transit")
 	}
 	return p, nil
 }
@@ -272,10 +363,10 @@ func (s *Server) prepareSign(ctx context.Context, name string, plan *signPlan, i
 			return nil, err
 		}
 		old, _ := sign.ParseRotation(cur.Params)
-		if sw.kept.Store == "transit" && old != plan.rotation {
-			t, err := s.madeTransit(*sw.kept)
+		if sw.kept.Store != "sealed" && old != plan.rotation {
+			mk, key, err := s.madeStore(*sw.kept)
 			if err == nil {
-				err = t.SetRotation(ctx, sw.kept.Name, plan.rotation)
+				err = mk.SetRotation(ctx, key, plan.rotation)
 			}
 			if err != nil {
 				return nil, s.signStoreErr(err)
@@ -306,16 +397,19 @@ func keepsMade(current *state.Secret, plan *signPlan) error {
 
 // makeKey makes one key of the plan's algorithm where the configuration keeps keys.
 func (s *Server) makeKey(ctx context.Context, plan *signPlan) (*sign.Made, error) {
-	if s.cfg.Sign.KeysOr() == config.SignKeysTransit {
-		t := s.cfg.Sign.Transit
-		id := make([]byte, 12)
-		_, _ = rand.Read(id)
-		name := t.PrefixOr() + hex.EncodeToString(id)
-		if err := s.signTransit(t.MountOr()).Create(ctx, name, plan.alg, plan.rotation); err != nil {
+	kind := s.cfg.Sign.KeysOr()
+	if kind != config.SignKeysSealed {
+		mk := s.maker(kind)
+		if mk == nil {
+			return nil, fmt.Errorf("%w: the service's key store (%s) is not connected", errInvalid, kind)
+		}
+		key, err := mk.Make(ctx, plan.alg, plan.rotation)
+		if err != nil {
 			return nil, s.signStoreErr(err)
 		}
-		s.log.Info("a signing key was made", "store", "transit", "key", t.MountOr()+"/"+name, "algorithm", plan.alg.Name)
-		return &sign.Made{Store: "transit", Mount: t.MountOr(), Name: name}, nil
+		m := s.madeIn(kind, key)
+		s.log.Info("a signing key was made", "store", kind, "key", key, "algorithm", plan.alg.Name)
+		return &m, nil
 	}
 	signer, _, err := sign.Generate(plan.alg)
 	if err != nil {
@@ -343,8 +437,8 @@ func (s *Server) signStoreErr(err error) error {
 }
 
 func sameMade(a, b *sign.Made) bool {
-	return a != nil && b != nil && a.Store == b.Store && a.Mount == b.Mount && a.Name == b.Name &&
-		string(a.Private) == string(b.Private)
+	return a != nil && b != nil && a.Store == b.Store && a.Mount == b.Mount && a.Vault == b.Vault &&
+		a.Name == b.Name && a.Key == b.Key && string(a.Private) == string(b.Private)
 }
 
 // guard checks, inside the write's compare-and-set, the secret as it is now against what the write began from
@@ -405,11 +499,11 @@ func (sw *signWrite) hidden() map[string]json.RawMessage {
 }
 
 // settle makes the stores agree with what the write stored, read again now (tresor specs/060: a write that does not
-// store the secret leaves no key): a Transit key it made that the secret does not hold is deleted; a rotation it set
-// on a kept key the secret does not hold is set back. A secret that does not read now keeps both, logged - a write
-// may have committed and failed to say so.
+// store the secret leaves no key): a key it made in a store that the secret does not hold is destroyed; a rotation
+// it set on a kept key the secret does not hold is set back. A secret that does not read now keeps both, logged - a
+// write may have committed and failed to say so.
 func (s *Server) settle(sw *signWrite, name string) {
-	if sw == nil || ((sw.made == nil || sw.made.Store != "transit") && !sw.rotationSet) {
+	if sw == nil || ((sw.made == nil || sw.made.Store == "sealed") && !sw.rotationSet) {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -426,58 +520,46 @@ func (s *Server) settle(sw *signWrite, name string) {
 			held = &m
 		}
 	}
-	if sw.made != nil && sw.made.Store == "transit" && !sameMade(sw.made, held) {
-		if t, err := s.madeTransit(*sw.made); err == nil {
-			err = t.Delete(ctx, sw.made.Name)
-			if err == nil {
-				return
+	if sw.made != nil && sw.made.Store != "sealed" && !sameMade(sw.made, held) {
+		if mk, key, err := s.madeStore(*sw.made); err == nil {
+			if err := mk.Destroy(ctx, key); err != nil {
+				s.log.Error("a signing key made for a write that did not store it was not destroyed: destroy it in its store",
+					"store", sw.made.Store, "key", key, "reason", err.Error())
 			}
-			s.log.Error("a signing key made for a write that did not store it was not deleted: delete it in Transit",
-				"key", sw.made.Mount+"/"+sw.made.Name, "reason", err.Error())
 		}
 	}
 	if sw.rotationSet && sameMade(sw.kept, held) {
 		if now, _ := sign.ParseRotation(cur.Params); now != sw.plan.rotation {
-			if t, err := s.madeTransit(*sw.kept); err == nil {
-				if err := t.SetRotation(ctx, sw.kept.Name, sw.rotationOld); err != nil {
+			if mk, key, err := s.madeStore(*sw.kept); err == nil {
+				if err := mk.SetRotation(ctx, key, sw.rotationOld); err != nil {
 					s.log.Error("a signing key's rotation set for a replace that was not stored was not set back",
-						"secret", name, "key", sw.kept.Mount+"/"+sw.kept.Name, "reason", err.Error())
+						"secret", name, "store", sw.kept.Store, "key", key, "reason", err.Error())
 				}
 			}
 		}
 	}
 }
 
-// madeTransit is the Transit a key the service made is in - only its configured mount and prefix (a key named
-// anywhere else, in a row from before control characters were refused in param names, is none of the service's).
-func (s *Server) madeTransit(m sign.Made) (sign.Transit, error) {
-	t := s.cfg.Sign.Transit
-	if m.Mount != t.MountOr() || !strings.HasPrefix(m.Name, t.PrefixOr()) {
-		return sign.Transit{}, fmt.Errorf("%w: a made key outside sign.transit's mount and prefix", material.ErrKeyFault)
-	}
-	return s.signTransit(m.Mount), nil
-}
-
-// destroyKey deletes the key of a secret deleted (tresor specs/060): sealed keys went with the row; a Transit key
-// is deleted there.
+// destroyKey destroys the key of a secret deleted (tresor specs/060): a sealed key went with the row; a key in a
+// store is destroyed there, as far as the store allows.
 func (s *Server) destroyKey(name string, hidden map[string]json.RawMessage) {
 	m, ok := sign.MadeOf(hidden)
-	if !ok || m.Store != "transit" {
+	if !ok || m.Store == "sealed" {
 		return
 	}
-	s.signLists.forget(m.Mount + "/" + m.Name)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	t, err := s.madeTransit(m)
+	mk, key, err := s.madeStore(m)
 	if err == nil {
-		err = t.Delete(ctx, m.Name)
+		s.signLists.forget(m.Store + ":" + key)
+		err = mk.Destroy(ctx, key)
 	}
 	if err != nil {
-		s.log.Error("the signing key of a deleted secret was not deleted: delete it in Transit", "secret", name,
-			"key", m.Mount+"/"+m.Name, "reason", err.Error())
+		s.log.Error("the signing key of a deleted secret was not destroyed: destroy it in its store", "secret", name,
+			"store", m.Store, "key", m.Mount+m.Vault+"/"+m.Name+m.Key, "reason", err.Error())
 		return
 	}
-	s.log.Info("the signing key of a deleted secret was deleted", "secret", name, "key", m.Mount+"/"+m.Name)
+	s.log.Info("the signing key of a deleted secret was destroyed", "secret", name, "store", m.Store, "key", key)
 }
 
 func (s *Server) signTransit(mount string) sign.Transit {
@@ -520,7 +602,7 @@ func (s *Server) mayWrite(w http.ResponseWriter, r *http.Request, c *auth.Caller
 type signKey struct {
 	pub     sign.PublicKey
 	signer  crypto.Signer // the sealed store's, a key record's
-	version int           // Transit's
+	version string        // a store's version
 }
 
 // signLists keeps a minute the public halves of Transit keys (tresor specs/060), one read at a time per key.
@@ -555,15 +637,16 @@ func (l *signLists) forget(key string) {
 	delete(l.entries, key)
 }
 
-// transitVersions are a Transit key's versions that sign, as read within a minute; fresh reads again now.
-func (s *Server) transitVersions(ctx context.Context, t sign.Transit, name string, a sign.Algorithm, fresh bool) ([]sign.Version, time.Time, error) {
-	e := s.signLists.entry(t.Mount + "/" + name)
+// storeVersions are a key's versions that sign, in its store, as read within a minute; fresh reads again now. id
+// names the key across stores (its store's kind and its name there).
+func (s *Server) storeVersions(ctx context.Context, id string, st sign.Store, key string, a sign.Algorithm, fresh bool) ([]sign.Version, time.Time, error) {
+	e := s.signLists.entry(id)
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if !fresh && s.now().Before(e.until) {
 		return e.list, e.until, nil
 	}
-	list, err := t.Versions(ctx, name, a)
+	list, err := st.Versions(ctx, key, a)
 	if err != nil {
 		return nil, time.Time{}, err
 	}
@@ -571,9 +654,44 @@ func (s *Server) transitVersions(ctx context.Context, t sign.Transit, name strin
 	return list, e.until, nil
 }
 
+// storeOf is the store a secret's key is in, its name there and its cache id - for a key the service made in a
+// store, a Transit key made outside, or a source's key (spec 046); within the configuration as it is now. nil for a
+// sealed key or a key record.
+func (s *Server) storeOf(sec *state.Secret, ref sign.Ref) (sign.Store, string, string, error) {
+	switch {
+	case ref.Generate:
+		m, ok := sign.MadeOf(sec.Hidden)
+		if !ok || m.Store == "sealed" {
+			return nil, "", "", nil
+		}
+		mk, key, err := s.madeStore(m)
+		if err != nil {
+			return nil, "", "", err
+		}
+		return mk, key, m.Store + ":" + key, nil
+	case ref.Scheme != "":
+		src := s.signSources[ref.Scheme]
+		if src == nil {
+			return nil, "", "", fmt.Errorf("%w: no source %q whose keys sign", material.ErrKeyFault, ref.Scheme)
+		}
+		key, err := src.Parse(ref.Where) // the allowlist as configured now, at every use
+		if err != nil {
+			return nil, "", "", fmt.Errorf("%w: %v", material.ErrKeyFault, err)
+		}
+		return src, key, ref.Scheme + ":" + key, nil
+	case ref.Mount != "":
+		// a Transit key made outside: within the allowlist as configured now, as unwrap's (spec 039)
+		if !s.signTransitAdmits(ref) {
+			return nil, "", "", fmt.Errorf("%w: the Transit key is not admitted by sign.transit.allow", material.ErrKeyFault)
+		}
+		return s.signTransit(ref.Mount), ref.Key, "transit:" + ref.Mount + "/" + ref.Key, nil
+	}
+	return nil, "", "", nil
+}
+
 // signKeys are the keys a secret signs with now: for a key the service made, read from where it is; for keys made
 // outside, its written public_keys, each with how it signs (a key record's private key by its public half, a
-// Transit version by its).
+// store's version by its).
 func (s *Server) signKeys(ctx context.Context, sec *state.Secret, ref sign.Ref, a sign.Algorithm, fresh bool) ([]signKey, time.Time, error) {
 	keys, until, err := s.signKeysOf(ctx, sec, ref, a, fresh)
 	if until.IsZero() {
@@ -600,17 +718,17 @@ func (s *Server) signKeysOf(ctx context.Context, sec *state.Secret, ref sign.Ref
 			}
 			return []signKey{{pub: pub, signer: signer}}, never, nil
 		}
-		t, err := s.madeTransit(m)
+		st, key, id, err := s.storeOf(sec, ref)
 		if err != nil {
 			return nil, never, err
 		}
-		versions, until, err := s.transitVersions(ctx, t, m.Name, a, fresh)
+		versions, until, err := s.storeVersions(ctx, id, st, key, a, fresh)
 		if err != nil {
 			return nil, never, err
 		}
 		out := make([]signKey, len(versions))
 		for i, v := range versions {
-			out[i] = signKey{pub: v.Public, version: v.Number}
+			out[i] = signKey{pub: v.Public, version: v.ID}
 		}
 		return out, until, nil
 	}
@@ -641,21 +759,20 @@ func (s *Server) signKeysOf(ctx context.Context, sec *state.Secret, ref sign.Ref
 		}
 		return out, never, nil
 	}
-	// a Transit key made outside: within the allowlist as configured now, as unwrap's (spec 039) - never resolved
-	// outside it
-	if !s.signTransitAdmits(ref) {
-		return nil, never, fmt.Errorf("%w: the Transit key is not admitted by sign.transit.allow", material.ErrKeyFault)
-	}
-	versions, until, err := s.transitVersions(ctx, s.signTransit(ref.Mount), ref.Key, a, fresh)
+	st, key, id, err := s.storeOf(sec, ref)
 	if err != nil {
 		return nil, never, err
 	}
-	byFP := map[string]int{}
+	versions, until, err := s.storeVersions(ctx, id, st, key, a, fresh)
+	if err != nil {
+		return nil, never, err
+	}
+	byFP := map[string]string{}
 	for _, v := range versions {
-		byFP[v.Public.Fingerprint] = v.Number
+		byFP[v.Public.Fingerprint] = v.ID
 	}
 	for _, pub := range written {
-		out = append(out, signKey{pub: pub, version: byFP[pub.Fingerprint]}) // 0: not in Transit now - the one 422
+		out = append(out, signKey{pub: pub, version: byFP[pub.Fingerprint]}) // "": not in the store now - the one 422
 	}
 	return out, until, nil
 }
@@ -731,12 +848,12 @@ func (s *Server) mintSign(w http.ResponseWriter, r *http.Request, o *observation
 		refuseInput("the input's size")
 		return
 	}
-	inTransit := parsed.Mount != ""
-	if m, ok := sign.MadeOf(full.Hidden); ok && m.Store == "transit" {
-		inTransit = true
+	inStore := parsed.Mount != "" || parsed.Scheme != ""
+	if m, ok := sign.MadeOf(full.Hidden); ok && m.Store != "sealed" {
+		inStore = true
 	}
 	keys, _, err := s.signKeys(r.Context(), full, parsed, a, false)
-	if err == nil && want != "" && inTransit && !slices.ContainsFunc(keys, func(k signKey) bool { return k.pub.Fingerprint == want }) {
+	if err == nil && want != "" && inStore && !slices.ContainsFunc(keys, func(k signKey) bool { return k.pub.Fingerprint == want }) {
 		keys, _, err = s.signKeys(r.Context(), full, parsed, a, true) // a version made since the list was read
 	}
 	if err != nil {
@@ -761,33 +878,30 @@ func (s *Server) mintSign(w http.ResponseWriter, r *http.Request, o *observation
 	switch {
 	case key.signer != nil:
 		sig, err = sign.Sign(a, key.signer, input, context)
-	case key.version > 0:
-		var t sign.Transit
-		kname := parsed.Key
-		if parsed.Generate {
-			m, _ := sign.MadeOf(full.Hidden)
-			t, err = s.madeTransit(m)
-			kname = m.Name
-		} else {
-			t = s.signTransit(parsed.Mount)
-		}
+	case key.version != "":
+		st, kname, _, serr := s.storeOf(full, parsed)
+		err = serr
 		if err == nil {
-			sig, err = t.Sign(r.Context(), kname, key.version, a, input)
+			sig, err = st.Sign(r.Context(), kname, key.version, a, input)
 		}
 		if err != nil && errors.Is(err, material.ErrKeyFault) {
-			// a version retired in Transit since the list was read: read again - no longer listed, the one 422
+			// a version retired in its store since the list was read: read again - no longer listed, the one 422
 			if again, _, rerr := s.signKeys(r.Context(), full, parsed, a, true); rerr == nil &&
-				!slices.ContainsFunc(again, func(k signKey) bool { return k.pub.Fingerprint == key.pub.Fingerprint && k.version > 0 }) {
-				refuseInput("the key is no longer one Transit signs with")
+				!slices.ContainsFunc(again, func(k signKey) bool { return k.pub.Fingerprint == key.pub.Fingerprint && k.version != "" }) {
+				refuseInput("the key is no longer one its store signs with")
 				return
 			}
+		}
+		if errors.Is(err, sign.ErrInput) { // a store's own bound on the input (AWS KMS: a message of 4096 bytes)
+			refuseInput("the input is past the key store's bound")
+			return
 		}
 		if err != nil {
 			s.signFailed(w, o, full.Name, err)
 			return
 		}
-	case inTransit:
-		refuseInput("the key is not in Transit now")
+	case inStore:
+		refuseInput("the key is not in its store now")
 		return
 	default:
 		err = errors.New("no private half of the key is held")
@@ -846,7 +960,7 @@ type signingView struct {
 type signingKeyView struct {
 	Key       string `json:"key"`
 	PublicKey string `json:"public_key"`
-	Version   int    `json:"version,omitempty"`
+	Version   string `json:"version,omitempty"`
 	Held      *bool  `json:"held,omitempty"` // a key record's: whether it holds the private half
 }
 
@@ -881,11 +995,18 @@ func (s *Server) adminSigning(w http.ResponseWriter, r *http.Request) {
 		case ref.Generate:
 			m, _ := sign.MadeOf(sec.Hidden)
 			v.Store = m.Store
-			if m.Store == "transit" {
+			switch m.Store {
+			case "transit":
 				v.Where = m.Mount + "/" + m.Name
+			case "azkv":
+				v.Where = m.Vault + "/" + m.Name
+			case "aws", "gcp":
+				v.Where = m.Key
 			}
 		case ref.Record != "":
 			v.Store, v.Where = "record", ref.Record
+		case ref.Scheme != "":
+			v.Store, v.Where = ref.Scheme+"-outside", ref.Where
 		default:
 			v.Store, v.Where = "transit-outside", ref.Mount+"/"+ref.Key
 		}
