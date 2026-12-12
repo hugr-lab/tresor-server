@@ -2,12 +2,12 @@
 // what the administrator never saw - every parameter is kept, set anew, or removed - and a kept secret parameter
 // stays secret.
 import { useEffect, useMemo, useState } from 'react'
-import { Link, useNavigate, useParams } from 'react-router-dom'
+import { Link, useLocation, useNavigate, useParams } from 'react-router-dom'
 import { ArrowLeft, Lock, Plus, Terminal, Trash2, X } from 'lucide-react'
 import { useApp, useLoad } from '../context'
 import { useLists } from '../lists'
 import { ApiError, nameOf, route, seg } from '../lib/api'
-import { forCreate, forReplace, looksSecret, newRow, problems, rebase, rowsFromTemplate, rowsOf, touched, type Mode, type Row } from '../lib/params'
+import { forCreate, forReplace, looksSecret, newRow, prefillOf, problems, rebase, rowsFromTemplate, rowsOf, touched, type Mode, type Row } from '../lib/params'
 import { paramsOf, templateOf } from '../lib/templates'
 import { TypePicker } from '../components/TypePicker'
 import { sqlPreview } from '../lib/sql'
@@ -22,6 +22,9 @@ export function SecretEditor({ mode }: { mode: 'create' | 'replace' }) {
   const { api } = useApp()
   const { secrets } = useLists()
   const existing = mode === 'replace' ? nameOf(param) : undefined
+  // a link to the create form may fill in the type and the name (spec 047)
+  const search = useLocation().search
+  const prefill = useMemo(() => (mode === 'create' ? prefillOf(search) : {}), [mode, search])
   const shape = useLoad<Shape | undefined>(
     () => (existing ? api.get<Shape>(`/admin/v1/secrets/${seg(existing)}/shape?values=1`).then((r) => r.data) : Promise.resolve(undefined)),
     [api, existing],
@@ -30,25 +33,27 @@ export function SecretEditor({ mode }: { mode: 'create' | 'replace' }) {
   if (shape.error) return <ErrorState error={shape.error} onRetry={shape.reload} />
   if (existing && secrets.error) return <ErrorState error={secrets.error} onRetry={secrets.reload} />
   if (existing && (!shape.data || !secrets.data)) return <Skeleton />
-  return <Form key={existing ?? 'new'} existing={existing} shape={shape.data} onReload={shape.reload}
+  return <Form key={existing ?? `new:${prefill.type ?? ''}:${prefill.name ?? ''}`} existing={existing} shape={shape.data} onReload={shape.reload} prefill={prefill}
     initial={d ? { type: d.type, provider: d.provider, scope: d.scope, comment: d.comment } : existing ? { type: shape.data!.type ?? '', provider: shape.data!.provider ?? '', scope: [], comment: '' } : undefined}
     commentKnown={!!d} />
 }
 
-function Form({ existing, shape, initial, commentKnown, onReload }: {
+function Form({ existing, shape, initial, commentKnown, onReload, prefill }: {
   existing?: string; shape?: Shape; initial?: { type: string; provider: string; scope: string[]; comment: string }; commentKnown?: boolean; onReload: () => void
+  prefill?: { type?: string; name?: string }
 }) {
   const { api, service } = useApp()
   const { secrets } = useLists()
   const navigate = useNavigate()
   const toast = useToast()
-  const [name, setName] = useState(existing ?? '')
-  const [type, setType] = useState(initial?.type ?? 's3')
-  const [provider, setProvider] = useState(initial?.provider || 'config')
+  const startType = initial?.type ?? prefill?.type ?? 's3'
+  const [name, setName] = useState(existing ?? prefill?.name ?? '')
+  const [type, setType] = useState(startType)
+  const [provider, setProvider] = useState(initial?.provider || defaultProvider(startType))
   const [scope, setScope] = useState<string[]>(initial?.scope ?? [])
   const [scopeInput, setScopeInput] = useState('')
   const [comment, setComment] = useState(initial?.comment ?? '')
-  const [rows, setRows] = useState<Row[]>(() => (shape ? rowsOf(shape.params) : startRows(initial?.type ?? 's3', 'config')))
+  const [rows, setRows] = useState<Row[]>(() => (shape ? rowsOf(shape.params) : startRows(startType, defaultProvider(startType))))
   const [pending, setPending] = useState<{ label: string; rows: Row[] } | null>(null)
   const template = templateOf(type)
   const providers = [...new Set([...(template?.providers.map((p) => p.provider) ?? ['config']), ...(mintable(type) ? ['token_exchange'] : []), provider])]

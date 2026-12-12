@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { encode, forCreate, forReplace, newRow, problems, rowsOf, looksSecret, rebase, rowsFromTemplate } from './params'
+import { encode, forCreate, forReplace, newRow, prefillOf, problems, rowsOf, looksSecret, rebase, rowsFromTemplate } from './params'
 import { grantId, idFor } from './grants'
 import { buildRef, parseRef, allowed } from './refs'
 import { ident, sqlPreview } from './sql'
@@ -200,5 +200,19 @@ describe('policy', () => {
     expect(ruleType('user hash')).toBe(false)
     expect(ruleType('')).toBe(false)
     expect(ruleType('tresor_service_login')).toBe(false)
+  })
+})
+
+describe('prefillOf (spec 047)', () => {
+  it('fills in a type and a name the form would take', () => {
+    expect(prefillOf('?type=http&name=kista-token')).toEqual({ type: 'http', name: 'kista-token' })
+    expect(prefillOf('?name=a%20b')).toEqual({ name: 'a b' })
+    expect(prefillOf('?type=my_ext_type')).toEqual({ type: 'my_ext_type' })
+  })
+  it('leaves out what the form would not take', () => {
+    expect(prefillOf('')).toEqual({})
+    expect(prefillOf('?type=http;drop&name=%20edge')).toEqual({})
+    expect(prefillOf('?type=1x&name=' + 'n'.repeat(201))).toEqual({})
+    expect(prefillOf('?type=&name=')).toEqual({})
   })
 })

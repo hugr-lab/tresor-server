@@ -13,6 +13,11 @@ A walk through it with screenshots: [Using the console](console-guide.md).
 - **Secrets**: the list (search, filters, type), a secret's parameters, its grants and the statement it
   amounts to; create from a type's template (DuckDB's core extensions, DuckLake, SQL Server), replace keeping
   the stored values, delete.
+  - A link to the create form may fill in the type and the name: `<console>/create/secret?type=http&name=api-token`
+    (mounted: `<basePath>/create/secret?…`).
+  - They are only filled in, and stay the administrator's to edit. Nothing is created until they press Create.
+  - A value the form would not take (a type that is not a name, a name with edge spaces or past 200 characters)
+    is left out.
 - **Variables**: the same for [variables](variables.md).
 - **Access**: what each role and group may use, granted and revoked in one place.
 - **References check**: every `ref+…` checked against the [sources](references.md) as configured now, the

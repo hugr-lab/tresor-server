@@ -24,7 +24,7 @@ let revoked = false
 let told = 0
 
 async function signIn() {
-  sessionStorage.setItem('host.return', location.pathname)
+  sessionStorage.setItem('host.return', location.pathname + location.search) // a link's query kept, as a host would
   await users.signinRedirect()
 }
 
