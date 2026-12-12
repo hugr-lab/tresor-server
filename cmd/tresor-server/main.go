@@ -62,6 +62,7 @@ import (
 	"github.com/hugr-lab/tresor-server/internal/material/vaultkv"
 	"github.com/hugr-lab/tresor-server/internal/mint"
 	"github.com/hugr-lab/tresor-server/internal/rules"
+	"github.com/hugr-lab/tresor-server/internal/sign"
 	"github.com/hugr-lab/tresor-server/internal/state"
 	"github.com/hugr-lab/tresor-server/internal/state/kubestore"
 	"github.com/hugr-lab/tresor-server/internal/state/memory"
@@ -681,6 +682,63 @@ func materialResolver(cfg *config.Config) (*material.Resolver, error) {
 	return material.New(sources...), nil
 }
 
+// signStores are the cloud key stores sign uses (spec 046): the place each kind's made keys are in (configured
+// whether or not sign.keys names it now: keys made there keep signing), and each source whose allowlist names keys.
+func signStores(cfg *config.Config) ([]api.Option, error) {
+	var opts []api.Option
+	if v := cfg.Sign.AzKV; v.Vault != "" {
+		cred, err := azureOf(cfg.Azure)
+		if err != nil {
+			return nil, fmt.Errorf("sign.azkv: %w", err)
+		}
+		ops, err := sign.AzKVClient(azkvURL(v.Vault, cfg.Material.AzKV.DNSSuffix), cred)
+		if err != nil {
+			return nil, fmt.Errorf("sign.azkv: %w", err)
+		}
+		opts = append(opts, api.WithSignMaker(config.SignKeysAzKV, sign.AzKVMaker{Ops: ops, HSM: v.HSM}))
+	}
+	for _, s := range cfg.Sources() {
+		if s.Kind != "azkv" {
+			continue
+		}
+		var allow []sign.AzKVAllow
+		for _, a := range s.AzKV.Allow {
+			if len(a.Keys) > 0 {
+				allow = append(allow, sign.AzKVAllow{Vault: a.Vault, Keys: a.Keys})
+			}
+		}
+		if len(allow) == 0 {
+			continue
+		}
+		cred, err := azureOf(s.Azure)
+		if err != nil {
+			return nil, fmt.Errorf("material (%s): %w", s.Name, err)
+		}
+		suffix := s.AzKV.DNSSuffix
+		opts = append(opts, api.WithSignSource(s.Name, sign.AzKVSource{
+			Ops:      func(vault string) (sign.AzKVOps, error) { return sign.AzKVClient(azkvURL(vault, suffix), cred) },
+			Allow:    allow,
+			Reserved: sign.AzKVReserved(cfg.ServiceKeys()),
+			Made:     cfg.Sign.AzKV.VaultName(),
+		}))
+	}
+	return opts, nil
+}
+
+// azkvURL is a vault's URL: as given when it is one, else https://<name><suffix> (default .vault.azure.net).
+func azkvURL(vault, suffix string) string {
+	if strings.HasPrefix(vault, "https://") {
+		return strings.TrimSuffix(vault, "/")
+	}
+	if suffix == "" {
+		suffix = ".vault.azure.net"
+	}
+	if !strings.HasPrefix(suffix, ".") {
+		suffix = "." + suffix
+	}
+	return "https://" + strings.ToLower(vault) + suffix
+}
+
 // keyWrapper is the configured KEK, traced (spec 005).
 // keyWrapper is the configured KEK, chained with the previous ones (spec 011: they unwrap, never wrap), traced;
 // and a readiness check per previous KEK - values under it would not open while it does not answer.
@@ -842,6 +900,12 @@ func serve(configPath string, log *slog.Logger) error {
 		}
 		opts = append(opts, api.WithSignTransit(v))
 	}
+	// spec 046: the cloud stores - the places of the keys the service makes, and the sources' keys made outside
+	signOpts, err := signStores(cfg)
+	if err != nil {
+		return err
+	}
+	opts = append(opts, signOpts...)
 	var checker *health.Checker // made below: the console asks it at each request
 	if cfg.UI.On() {
 		c := api.Console{UI: consoleHandler(cfg), Version: version,

@@ -522,7 +522,7 @@ func (s *Server) settle(sw *signWrite, name string) {
 	}
 	if sw.made != nil && sw.made.Store != "sealed" && !sameMade(sw.made, held) {
 		if mk, key, err := s.madeStore(*sw.made); err == nil {
-			if err := mk.Destroy(ctx, key); err != nil {
+			if err := mk.Destroy(ctx, key); err != nil && !errors.Is(err, sign.ErrPurgeRefused) {
 				s.log.Error("a signing key made for a write that did not store it was not destroyed: destroy it in its store",
 					"store", sw.made.Store, "key", key, "reason", err.Error())
 			}
@@ -553,6 +553,11 @@ func (s *Server) destroyKey(name string, hidden map[string]json.RawMessage) {
 	if err == nil {
 		s.signLists.forget(m.Store + ":" + key)
 		err = mk.Destroy(ctx, key)
+	}
+	if errors.Is(err, sign.ErrPurgeRefused) { // destroyed as far as the store allows
+		s.log.Warn("the signing key of a deleted secret was deleted; its store keeps it recoverable for its retention (purge protection)",
+			"secret", name, "store", m.Store, "key", key)
+		return
 	}
 	if err != nil {
 		s.log.Error("the signing key of a deleted secret was not destroyed: destroy it in its store", "secret", name,

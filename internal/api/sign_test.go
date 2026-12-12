@@ -18,6 +18,7 @@ import (
 
 	"github.com/hugr-lab/tresor-server/internal/audit"
 	"github.com/hugr-lab/tresor-server/internal/sign"
+	"github.com/hugr-lab/tresor-server/internal/sign/signtest"
 	"github.com/hugr-lab/tresor-server/internal/state"
 	"github.com/hugr-lab/tresor-server/internal/vault"
 	"github.com/hugr-lab/tresor-server/internal/vault/vaulttest"
@@ -617,5 +618,95 @@ sign: {keys: transit, transit: {mount: `+mount+`, allow: [{mount: `+mount+`, pre
 				t.Fatalf("a delete without Transit: %s\n%s", r.brief(), f.logs)
 			}
 		})
+	}
+}
+
+// spec 046, Azure Key Vault: a key made in the vault given whole (non-exportable, its rotation policy), its versions
+// as public_keys, signed by the version named, deleted and purged with the secret; a key made outside within the
+// source's allowlist; the made vault never a reference's; what Key Vault has not, 422 and no key left
+func TestSignAzKV(t *testing.T) {
+	made := signtest.NewVault(t)
+	corp := signtest.NewVault(t)
+	f := newFixtureConfig(t, "", true, `sign: {keys: azkv, azkv: {vault: tresor-sign}}
+`, WithSignMaker("azkv", sign.AzKVMaker{Ops: made.Ops()}),
+		WithSignSource("azkv", sign.AzKVSource{Ops: func(string) (sign.AzKVOps, error) { return corp.Ops(), nil },
+			Allow: []sign.AzKVAllow{{Vault: "corp-kv", Keys: []string{"k"}}}, Made: "tresor-sign"}))
+	if r := f.do("PUT", "/v1/secrets/az", f.admin, signSecret("ecdsa-p256-sha256", sign.GenerateRef, `,"rotation_period":"90d"`)); r.status != 201 {
+		t.Fatal(r.brief())
+	}
+	f.do("PUT", "/v1/secrets/az/grants/a", f.admin, `{"principal":"role:analysts","verbs":["use"]}`)
+	names := made.Names()
+	if len(names) != 1 || !strings.Contains(string(made.Policies[names[0]]), "P90D") {
+		t.Fatalf("the vault's keys: %v %s", names, made.Policies)
+	}
+	a, _ := sign.Lookup("ecdsa-p256-sha256")
+	keys := publicKeysOf(t, f, "az", f.alice, a)
+	d := hashOf(crypto.SHA256, []byte("x"))
+	r := f.do("POST", "/v1/secrets/az/mint", f.alice, mintSignBody(d, keys[0].Fingerprint))
+	if r.status != 200 {
+		t.Fatal(r.brief())
+	}
+	sig, _ := base64.StdEncoding.DecodeString(r.json(t)["value"].(string))
+	if err := sign.Verify(a, keys[0], d, sig, ""); err != nil {
+		t.Fatal(err)
+	}
+	// rotated by the vault: a second version, signed with when named
+	made.Rotate(names[0])
+	f.srv.signLists.forget("azkv:" + names[0])
+	after := publicKeysOf(t, f, "az", f.alice, a)
+	if len(after) != 2 {
+		t.Fatalf("after the vault's rotation: %d", len(after))
+	}
+	if r := f.do("POST", "/v1/secrets/az/mint", f.alice, mintSignBody(d, after[1].Fingerprint)); r.status != 200 {
+		t.Fatal(r.brief())
+	}
+	// what Key Vault has not, or a rotation it refuses: 422, no key left
+	for name, body := range map[string]string{
+		"ed25519":       signSecret("ed25519", sign.GenerateRef, ""),
+		"a context":     signSecret("ml-dsa-44", sign.GenerateRef, `,"signature_context":"x"`),
+		"every 7 days":  signSecret("ecdsa-p256-sha256", sign.GenerateRef, `,"rotation_period":"7d"`),
+		"every 2 hours": signSecret("ecdsa-p256-sha256", sign.GenerateRef, `,"rotation_period":"2h"`),
+	} {
+		if r := f.do("PUT", "/v1/secrets/no", f.admin, body); r.status != 422 {
+			t.Errorf("%s: %s", name, r.brief())
+		}
+	}
+	if n := len(made.Names()); n != 1 {
+		t.Fatalf("keys left by refused writes: %d", n)
+	}
+	// deleted: the key deleted and purged
+	if r := f.do("DELETE", "/v1/secrets/az", f.admin, ""); r.status != 204 || len(made.Names()) != 0 || len(made.Deleted) != 0 {
+		t.Fatalf("delete: %s %v %v", r.brief(), made.Names(), made.Deleted)
+	}
+	// a key made outside, in a vault of the source's allowlist
+	outside, err := sign.AzKVMaker{Ops: corp.Ops()}.Make(context.Background(), a, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	vs, _ := sign.AzKVMaker{Ops: corp.Ops()}.Versions(context.Background(), outside, a)
+	one, _ := json.Marshal(map[string]any{"type": "VARCHAR[]", "value": []string{base64.StdEncoding.EncodeToString(vs[0].Public.DER)}})
+	if r := f.do("PUT", "/v1/secrets/attached", f.admin, signSecret("ecdsa-p256-sha256", "mint+sign://azkv/corp-kv/"+outside, `,"public_keys":`+string(one))); r.status != 201 {
+		t.Fatal(r.brief())
+	}
+	f.do("PUT", "/v1/secrets/attached/grants/a", f.admin, `{"principal":"role:analysts","verbs":["use"]}`)
+	r = f.do("POST", "/v1/secrets/attached/mint", f.alice, mintSignBody(d, ""))
+	if r.status != 200 {
+		t.Fatal(r.brief())
+	}
+	sig, _ = base64.StdEncoding.DecodeString(r.json(t)["value"].(string))
+	if err := sign.Verify(a, vs[0].Public, d, sig, ""); err != nil {
+		t.Fatal(err)
+	}
+	for name, ref := range map[string]string{"the made vault": "mint+sign://azkv/tresor-sign/k1", "outside the allowlist": "mint+sign://azkv/corp-kv/release",
+		"no such source": "mint+sign://azkv-eu/corp-kv/k1"} {
+		if r := f.do("PUT", "/v1/secrets/bad", f.admin, signSecret("ecdsa-p256-sha256", ref, `,"public_keys":`+string(one))); r.status != 422 {
+			t.Errorf("%s: %s", name, r.brief())
+		}
+	}
+	// the vault refusing the service: 403 mint_refused
+	corp.Fail = 403
+	f.srv.signLists.forget("azkv:corp-kv/" + outside)
+	if r := f.do("POST", "/v1/secrets/attached/mint", f.alice, mintSignBody(d, "")); r.status != 403 || r.problemType(t) != "mint_refused" {
+		t.Fatalf("refused: %s", r.brief())
 	}
 }

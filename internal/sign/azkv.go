@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/runtime"
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/to"
 	"github.com/Azure/azure-sdk-for-go/sdk/security/keyvault/azkeys"
@@ -418,4 +419,30 @@ func (s AzKVSource) Sign(ctx context.Context, key, version string, a Algorithm, 
 		return nil, err
 	}
 	return azkvSign(ctx, ops, name, version, a, input)
+}
+
+// AzKVClient reaches a vault's keys (https://<vault><suffix>) with a credential: few, short retries - a sign waits
+// for no long throttle (a Retry-After past 2s is answered as is: 503).
+func AzKVClient(vaultURL string, cred azcore.TokenCredential) (AzKVOps, error) {
+	return azkeys.NewClient(vaultURL, cred, &azkeys.ClientOptions{ClientOptions: azcore.ClientOptions{Retry: policy.RetryOptions{
+		MaxRetries: 2, RetryDelay: 200 * time.Millisecond, MaxRetryDelay: 2 * time.Second, TryTimeout: 10 * time.Second}}})
+}
+
+// AzKVReserved reads key URLs (https://<vault host>/keys/<name>[/<version>]) as vault/key in lower case: the service's
+// own keys, which no reference names.
+func AzKVReserved(urls []string) map[string]bool {
+	out := map[string]bool{}
+	for _, u := range urls {
+		rest, ok := strings.CutPrefix(strings.ToLower(u), "https://")
+		if !ok {
+			continue
+		}
+		host, path, _ := strings.Cut(rest, "/")
+		vault, _, _ := strings.Cut(host, ".")
+		if name, ok := strings.CutPrefix(path, "keys/"); ok {
+			name, _, _ = strings.Cut(name, "/")
+			out[vault+"/"+name] = true
+		}
+	}
+	return out
 }
