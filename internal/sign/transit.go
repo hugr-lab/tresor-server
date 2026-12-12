@@ -137,7 +137,6 @@ func (t Transit) Delete(ctx context.Context, name string) error {
 	return classify(err)
 }
 
-
 // Versions are the key's versions Transit still signs with (at or above min_encryption_version and
 // min_decryption_version), each with its public half checked against the algorithm - oldest first.
 func (t Transit) Versions(ctx context.Context, name string, a Algorithm) ([]Version, error) {
