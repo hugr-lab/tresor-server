@@ -85,7 +85,7 @@ sign:
   #   allow:                      # Transit keys made outside that a secret may reference
   #     - {mount: transit, prefixes: [release-]}
   # azkv: {vault: tresor-sign-kv, hsm: false}             # a vault given whole to the keys the service makes
-  # aws: {region: eu-central-1}                            # its keys tagged tresor-sign
+  # aws: {region: eu-central-1, tag: prod-eu}              # its keys tagged tresor-sign: <tag> (default true)
   # gcp: {project: p, location: europe-west1, keyring: tresor-sign, hsm: false}   # a key ring given whole
 ```
 
@@ -129,21 +129,25 @@ The KEK in Transit (`keys.kind: vault`) stays the operator's to rotate ([Encrypt
   - Each key gets a random name, non-exportable (no release policy), `RSA` or `EC`, or the `-HSM` kinds with
     `hsm` (a Premium vault).
   - The service's identity is the top-level `azure:`.
-- **`rotation_period`** becomes the key's rotation policy (`timeAfterCreate`). Key Vault rotates at most every 28
+- **`rotation_period`** becomes the key's rotation policy (`timeAfterCreate`). Key Vault rotates at most every 7
   days, so a shorter period, or one in hours or minutes, is `422`.
 - `public_keys` lists every version Key Vault signs with: enabled, past `nbf`, not expired.
-- **Deleting the secret** deletes the key, then purges it. Under purge protection Key Vault refuses the purge: the
-  key stays recoverable until its retention ends, and the service logs that.
+- **Deleting the secret** deletes the key, waits for the deletion to complete, then purges it. If Key Vault refuses
+  the purge (purge protection, or a role without the purge), the key stays recoverable until its retention ends, and
+  the service logs that.
 - **Its role on that vault** (a custom role): `keys/create/action`, `keys/read`, `keys/sign/action`,
   `keys/delete`, `keys/purge/action`, `keys/rotationpolicy/read` and `keys/rotationpolicy/write`.
 
 ### AWS KMS
 
-- **Made**: in `sign.aws.region` (or `aws.region`), with the service's AWS identity.
+- **Made**: in `sign.aws.region`, with the service's AWS identity. Keep the region set while keys made there
+  remain: they sign through it whatever `sign.keys` names.
   - Each key is a `SIGN_VERIFY` key of the algorithm's spec, generated in KMS, never exportable.
-  - Each is tagged `tresor-sign: true`. The account gives no folder for keys, so the tag marks the service's.
+  - Each is tagged `tresor-sign: <sign.aws.tag>` (default `true`). The account gives no folder for keys, so the tag
+    marks the service's. Give each deployment in one account a tag of its own: a key with another deployment's
+    tag is not this one's.
 - **The service's IAM policy**: `kms:CreateKey` and `kms:TagResource` with the tag on the request; the rest only on
-  keys that carry it.
+  keys that carry it (here with the default tag).
 
   ```json
   {"Effect": "Allow", "Action": ["kms:CreateKey", "kms:TagResource"], "Resource": "*",
@@ -181,18 +185,35 @@ The KEK in Transit (`keys.kind: vault`) stays the operator's to rotate ([Encrypt
 `sign.transit.allow`, with its `public_keys` written.
 
 **A key in a cloud store** is referenced through a configured [source](references.md#named-sources) of its kind:
-its identity and its allowlist's `keys`, the same settings references use.
+its identity and its allowlist's `sign_keys`.
 
 | Reference | The allowlist |
 | --- | --- |
-| `mint+sign://azkv/<vault>/<key>` | `material.azkv.allow[].keys`: name starts, per vault |
-| `mint+sign://aws/<key id, alias/<name>, or an ARN>` | `material.aws.allow[].keys`: starts of the key as written (an ARN's, `alias/`) |
-| `mint+sign://gcp/<project>/<location>/<keyring>/<key>` | `material.gcp.allow[].keys`: starts of `<location>/<keyring>/<key>`, per project |
+| `mint+sign://azkv/<vault>/<key>` | `material.azkv.allow[].sign_keys`: name starts, per vault |
+| `mint+sign://aws/<key id, alias/<name>, or an ARN>` | `material.aws.allow[].sign_keys`: starts of the key as written (an ARN's, `alias/`) |
+| `mint+sign://gcp/<project>/<location>/<keyring>/<key>` | `material.gcp.allow[].sign_keys`: starts of `<location>/<keyring>/<key>`, per project |
 
-- A named source of the kind is the scheme: `mint+sign://<source>/…`.
-- An allowlist entry with `keys` and no `prefixes` admits keys only, no secret.
+```yaml
+material:
+  azkv:
+    allow:
+      - {vault: corp-kv, prefixes: [duckdb-], keys: [unwrap-], sign_keys: [release-]}
+  aws:
+    allow:
+      - {sign_keys: ["alias/release-", "arn:aws:kms:eu-central-1:123456789012:key/"]}
+```
+
+- `sign_keys` are sign's own. An Azure entry's `keys` stay the keys an unwrap may use (spec 039), never sign's.
+- A named source of the kind is the scheme: `mint+sign://<source>/…`. A source named `transit` or `generate` holds
+  no `sign_keys`: those schemes are sign's own.
+- An allowlist entry with `sign_keys` and no `prefixes` admits keys only, no secret.
+- **AWS**: an alias, or an alias's ARN, is resolved to its key's ARN before anything is compared. The service's
+  identity (or the source's) needs `kms:DescribeKey`, `kms:GetPublicKey` and `kms:Sign` on the key. For a key in
+  the account of the service's made keys, it also needs `kms:ListResourceTags`: the service checks that the key
+  carries no tag of its own. A key that cannot be checked is refused at the write.
 - **Never referenced**:
-  - the place of the service's made keys (its vault, its key ring), and in AWS any key carrying its tag;
+  - the place of the service's made keys (its vault, its key ring — in any project of that location and name), and
+    in AWS any key carrying its tag;
   - the service's own keys: its KEK, its MAC key, its `client_auth` assertion keys. A secret signing with one would
     speak for the service to its identity provider. AWS keys are compared by the ARN KMS answers, so no alias or id
     passes.

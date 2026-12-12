@@ -34,6 +34,7 @@ type AzKVOps interface {
 	Sign(ctx context.Context, name, version string, p azkeys.SignParameters, o *azkeys.SignOptions) (azkeys.SignResponse, error)
 	DeleteKey(ctx context.Context, name string, o *azkeys.DeleteKeyOptions) (azkeys.DeleteKeyResponse, error)
 	PurgeDeletedKey(ctx context.Context, name string, o *azkeys.PurgeDeletedKeyOptions) (azkeys.PurgeDeletedKeyResponse, error)
+	GetDeletedKey(ctx context.Context, name string, o *azkeys.GetDeletedKeyOptions) (azkeys.GetDeletedKeyResponse, error)
 	UpdateKeyRotationPolicy(ctx context.Context, name string, p azkeys.KeyRotationPolicy, o *azkeys.UpdateKeyRotationPolicyOptions) (azkeys.UpdateKeyRotationPolicyResponse, error)
 }
 
@@ -250,15 +251,15 @@ func (m AzKVMaker) Sign(ctx context.Context, key, version string, a Algorithm, i
 	return azkvSign(ctx, m.Ops, key, version, a, input)
 }
 
-// azkvRotation is rotation_period as Key Vault's timeAfterCreate: whole days, 28 at least (Key Vault rotates no
-// key more often) - ErrKeyType otherwise.
+// azkvRotation is rotation_period as Key Vault's timeAfterCreate: whole days, 7 at least (Key Vault's minimum
+// rotation time) - ErrKeyType otherwise.
 func azkvRotation(rotation string) (string, error) {
 	if !strings.HasSuffix(rotation, "d") {
-		return "", fmt.Errorf("%w: Key Vault rotates by days (rotation_period: <n>d, 28 at least)", ErrKeyType)
+		return "", fmt.Errorf("%w: Key Vault rotates by days (rotation_period: <n>d, 7 at least)", ErrKeyType)
 	}
 	n, err := strconv.Atoi(strings.TrimSuffix(rotation, "d"))
-	if err != nil || n < 28 {
-		return "", fmt.Errorf("%w: Key Vault rotates a key every 28 days at most often", ErrKeyType)
+	if err != nil || n < 7 {
+		return "", fmt.Errorf("%w: Key Vault rotates a key every 7 days at most often", ErrKeyType)
 	}
 	return "P" + strconv.Itoa(n) + "D", nil
 }
@@ -320,31 +321,54 @@ func (m AzKVMaker) SetRotation(ctx context.Context, key, rotation string) error 
 	return m.setPolicy(ctx, key, after)
 }
 
-// Destroy deletes the key, then purges it (tresor specs/060: also in a store that keeps deleted keys). A vault under
-// purge protection refuses the purge: the key stays recoverable until its retention ends - ErrPurgeRefused says so.
+// Destroy deletes the key, then purges it (tresor specs/060: also in a store that keeps deleted keys). The deletion
+// completes behind the call: the deleted key is waited for, then purged. A vault refusing the purge (purge
+// protection, or a role without keys/purge/action) keeps it recoverable until its retention ends - ErrPurgeRefused
+// says so.
 func (m AzKVMaker) Destroy(ctx context.Context, key string) error {
-	ctx, cancel := context.WithTimeout(ctx, 2*azkvTimeout)
+	ctx, cancel := context.WithTimeout(ctx, 4*azkvTimeout)
 	defer cancel()
+	var re *azcore.ResponseError
 	if _, err := m.Ops.DeleteKey(ctx, key, nil); err != nil {
-		var re *azcore.ResponseError
 		if !errors.As(err, &re) || re.StatusCode != http.StatusNotFound {
 			return azkvClassify(err, false)
 		}
+		// no such key: deleted before, purged or not - a purge says which
+		if _, err := m.Ops.PurgeDeletedKey(ctx, key, nil); err == nil || (errors.As(err, &re) && re.StatusCode == http.StatusNotFound) {
+			return nil
+		} else if errors.As(err, &re) && re.StatusCode == http.StatusForbidden {
+			return ErrPurgeRefused
+		} else {
+			return azkvClassify(err, false)
+		}
 	}
-	// the deletion completes behind the call: a purge before it is a conflict, asked again
+	// the deleted key appears once the deletion completes (404 until then)
+	for {
+		_, err := m.Ops.GetDeletedKey(ctx, key, nil)
+		if err == nil {
+			break
+		}
+		if !errors.As(err, &re) || re.StatusCode != http.StatusNotFound {
+			return azkvClassify(err, false)
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("%w: the key's deletion did not complete in time", material.ErrKeyUnavailable)
+		case <-time.After(azkvPoll):
+		}
+	}
 	for attempt := 0; ; attempt++ {
 		_, err := m.Ops.PurgeDeletedKey(ctx, key, nil)
-		var re *azcore.ResponseError
 		switch {
-		case err == nil, errors.As(err, &re) && re.StatusCode == http.StatusNotFound && attempt > 0:
+		case err == nil:
 			return nil
 		case errors.As(err, &re) && re.StatusCode == http.StatusForbidden:
 			return ErrPurgeRefused
-		case errors.As(err, &re) && (re.StatusCode == http.StatusConflict || re.StatusCode == http.StatusNotFound) && attempt < 20:
+		case errors.As(err, &re) && re.StatusCode == http.StatusConflict && attempt < 20:
 			select {
 			case <-ctx.Done():
 				return azkvClassify(ctx.Err(), false)
-			case <-time.After(500 * time.Millisecond):
+			case <-time.After(azkvPoll):
 			}
 		default:
 			return azkvClassify(err, false)
@@ -352,9 +376,12 @@ func (m AzKVMaker) Destroy(ctx context.Context, key string) error {
 	}
 }
 
+// azkvPoll is how often a deletion in progress is asked about.
+var azkvPoll = 500 * time.Millisecond
+
 // ErrPurgeRefused: the key was deleted, and the store keeps it recoverable for its retention (purge protection) -
 // destroyed as far as the store allows, logged.
-var ErrPurgeRefused = errors.New("the key was deleted; the store refuses its purge (purge protection) and keeps it for its retention")
+var ErrPurgeRefused = errors.New("the key was deleted; the store refuses its purge (purge protection, or a role without the purge) and keeps it for its retention")
 
 // AzKVSource is a Key Vault source's keys made outside (spec 046): mint+sign://<source>/<vault>/<key>, within its
 // allowlist's keys (allow[].keys), never the service's own keys (its KEK, its client_auth key) nor the vault its

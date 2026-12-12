@@ -356,7 +356,7 @@ sign: {keys: transit, transit: {mount: `+mount+`}}
 			d := hashOf(crypto.SHA256, []byte("x"))
 			// rotated in Transit: the new version signs when named (read again on a miss), the old still does
 			s.Call(t, "POST", mount+"/keys/"+key+"/rotate", nil, nil)
-			f.srv.signLists.forget("transit:" + key)
+			f.srv.signLists.forget("made/transit:")
 			after := publicKeysOf(t, f, "t", f.alice, a)
 			if len(after) != 2 || after[0].Fingerprint != keys[0].Fingerprint {
 				t.Fatalf("after the rotation: %d keys", len(after))
@@ -655,7 +655,7 @@ func TestSignAzKV(t *testing.T) {
 	}
 	// rotated by the vault: a second version, signed with when named
 	made.Rotate(names[0])
-	f.srv.signLists.forget("azkv:" + names[0])
+	f.srv.signLists.forget("made/azkv:" + names[0] + "#")
 	after := publicKeysOf(t, f, "az", f.alice, a)
 	if len(after) != 2 {
 		t.Fatalf("after the vault's rotation: %d", len(after))
@@ -667,7 +667,7 @@ func TestSignAzKV(t *testing.T) {
 	for name, body := range map[string]string{
 		"ed25519":       signSecret("ed25519", sign.GenerateRef, ""),
 		"a context":     signSecret("ml-dsa-44", sign.GenerateRef, `,"signature_context":"x"`),
-		"every 7 days":  signSecret("ecdsa-p256-sha256", sign.GenerateRef, `,"rotation_period":"7d"`),
+		"every 6 days":  signSecret("ecdsa-p256-sha256", sign.GenerateRef, `,"rotation_period":"6d"`),
 		"every 2 hours": signSecret("ecdsa-p256-sha256", sign.GenerateRef, `,"rotation_period":"2h"`),
 	} {
 		if r := f.do("PUT", "/v1/secrets/no", f.admin, body); r.status != 422 {
@@ -708,7 +708,7 @@ func TestSignAzKV(t *testing.T) {
 	}
 	// the vault refusing the service: 403 mint_refused
 	corp.Fail = 403
-	f.srv.signLists.forget("azkv:corp-kv/" + outside)
+	f.srv.signLists.forget("ref/azkv:corp-kv/" + outside + "#")
 	if r := f.do("POST", "/v1/secrets/attached/mint", f.alice, mintSignBody(d, "")); r.status != 403 || r.problemType(t) != "mint_refused" {
 		t.Fatalf("refused: %s", r.brief())
 	}
@@ -721,7 +721,8 @@ func TestSignAWS(t *testing.T) {
 	k := signtest.NewKMS(t)
 	f := newFixtureConfig(t, "", true, `sign: {keys: aws, aws: {region: eu-central-1}}
 `, WithSignMaker("aws", sign.AWSMaker{KMS: k}),
-		WithSignSource("aws", sign.AWSSource{KMS: k, Allow: []string{"arn:aws:kms:eu-central-1:123456789012:key/"}}))
+		WithSignSource("aws", sign.AWSSource{KMS: k, Allow: []string{"arn:aws:kms:eu-central-1:123456789012:key/"},
+			MadeAccount: "123456789012", Tag: "true"}))
 	if r := f.do("PUT", "/v1/secrets/pq", f.admin, signSecret("ml-dsa-65", sign.GenerateRef, "")); r.status != 201 {
 		t.Fatal(r.brief())
 	}
@@ -777,6 +778,7 @@ func TestSignAWS(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.do("PUT", "/v1/secrets/edk", f.admin, signSecret("ecdsa-p256-sha256", sign.GenerateRef, ""))
+	f.do("PUT", "/v1/secrets/edk/grants/a", f.admin, `{"principal":"role:analysts","verbs":["use"]}`)
 	var madeKey string
 	for _, arn := range k.Keys() {
 		if arn != outside && k.State(arn) == "Enabled" {
@@ -785,12 +787,19 @@ func TestSignAWS(t *testing.T) {
 			}
 		}
 	}
-	if r := f.do("PUT", "/v1/secrets/stolen", f.admin, signSecret("ecdsa-p256-sha256", "mint+sign://aws/"+madeKey, `,"public_keys":`+string(one))); r.status != 201 {
+	// the made key's own public key, its list warm in the cache: still never a reference's - refused at the write
+	victim := publicKeysOf(t, f, "edk", f.alice, e)
+	real, _ := json.Marshal(map[string]any{"type": "VARCHAR[]", "value": []string{base64.StdEncoding.EncodeToString(victim[0].DER)}})
+	if r := f.do("POST", "/v1/secrets/edk/mint", f.alice, mintSignBody(d, "")); r.status != 200 {
 		t.Fatal(r.brief())
 	}
-	f.do("PUT", "/v1/secrets/stolen/grants/a", f.admin, `{"principal":"role:analysts","verbs":["use"]}`)
-	if r := f.do("POST", "/v1/secrets/stolen/mint", f.alice, mintSignBody(d, "")); r.status != 500 {
+	if r := f.do("PUT", "/v1/secrets/stolen", f.admin, signSecret("ecdsa-p256-sha256", "mint+sign://aws/"+madeKey, `,"public_keys":`+string(real))); r.status != 422 {
 		t.Fatalf("a made key through a reference: %s", r.brief())
+	}
+	// the same key through an alias
+	k.Alias("made", madeKey)
+	if r := f.do("PUT", "/v1/secrets/stolen", f.admin, signSecret("ecdsa-p256-sha256", "mint+sign://aws/arn:aws:kms:eu-central-1:123456789012:key/../alias/made", `,"public_keys":`+string(real))); r.status != 422 {
+		t.Fatalf("a path trick: %s", r.brief())
 	}
 }
 
@@ -848,5 +857,34 @@ func TestSignGCP(t *testing.T) {
 	}
 	if r := f.do("PUT", "/v1/secrets/bad", f.admin, signSecret("ecdsa-p384-sha384", "mint+sign://gcp/tresor-test/europe-west1/tresor-sign/k1", `,"public_keys":`+string(one))); r.status != 422 {
 		t.Fatalf("the service's ring: %s", r.brief())
+	}
+}
+
+// spec 046: a replace is judged by the store its kept key is in, not by where new keys go now - an Ed25519 key made
+// in Cloud KMS is kept by a replace after sign.keys names Key Vault (which makes no Ed25519 key); a new one is 422
+func TestSignReplaceAfterSwitch(t *testing.T) {
+	k := signtest.NewCloudKMS(t)
+	v := signtest.NewVault(t)
+	ring := "projects/tresor-test/locations/europe-west1/keyRings/tresor-sign"
+	f := newFixtureConfig(t, "", true, `sign: {keys: gcp, gcp: {project: tresor-test, location: europe-west1, keyring: tresor-sign}, azkv: {vault: tresor-sign}}
+`, WithSignMaker("gcp", sign.GCPMaker{KMS: k, KeyRing: ring}), WithSignMaker("azkv", sign.AzKVMaker{Ops: v.Ops()}))
+	if r := f.do("PUT", "/v1/secrets/ed", f.admin, signSecret("ed25519", sign.GenerateRef, "")); r.status != 201 {
+		t.Fatal(r.brief())
+	}
+	f.do("PUT", "/v1/secrets/ed/grants/a", f.admin, `{"principal":"role:analysts","verbs":["use"]}`)
+	a, _ := sign.Lookup("ed25519")
+	before := publicKeysOf(t, f, "ed", f.alice, a)
+	f.srv.cfg.Sign.Keys = "azkv"
+	if r := f.do("PUT", "/v1/secrets/ed", f.admin, signSecret("ed25519", sign.GenerateRef, `,"description":"kept"`)); r.status != 200 {
+		t.Fatalf("a replace keeping the Cloud KMS key: %s", r.brief())
+	}
+	if after := publicKeysOf(t, f, "ed", f.alice, a); len(after) != 1 || after[0].Fingerprint != before[0].Fingerprint {
+		t.Fatal("the replace did not keep the key")
+	}
+	if r := f.do("PUT", "/v1/secrets/ed2", f.admin, signSecret("ed25519", sign.GenerateRef, "")); r.status != 422 {
+		t.Fatalf("a new Ed25519 key in Key Vault: %s", r.brief())
+	}
+	if n := len(v.Names()); n != 0 {
+		t.Fatalf("keys made in Key Vault: %d", n)
 	}
 }

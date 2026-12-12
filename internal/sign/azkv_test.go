@@ -59,14 +59,14 @@ func TestAzKVMakesAndSigns(t *testing.T) {
 	}
 }
 
-// the rotation policy: days, 28 at least; a rotation in the vault adds a version; a disabled or expired version is
+// the rotation policy: days, 7 at least; a rotation in the vault adds a version; a disabled or expired version is
 // not listed; delete and purge, purge protection said
 func TestAzKVRotationAndDelete(t *testing.T) {
 	v := signtest.NewVault(t)
 	m := AzKVMaker{Ops: v.Ops()}
 	ctx := context.Background()
 	a, _ := Lookup("ecdsa-p256-sha256")
-	for _, bad := range []string{"12h", "27d", "30m"} {
+	for _, bad := range []string{"12h", "6d", "30m"} {
 		if _, err := m.Make(ctx, a, bad); !errors.Is(err, ErrKeyType) {
 			t.Errorf("rotation %s: %v", bad, err)
 		}

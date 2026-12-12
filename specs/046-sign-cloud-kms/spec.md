@@ -28,10 +28,11 @@ Nothing of 0.11.0 changes. `sealed` (the default) and `transit` keep their refer
 ## Common design
 
 - **References**: `mint+sign://<source>/<where>`, where `<source>` is the kind's source or a named source of that
-  kind (`material.sources`). `mint+sign://transit/…` keeps its 0.11.0 meaning, so `transit` is reserved as a
-  source name.
-- **The allowlists for attached keys** are the references' own: `material.azkv.allow[].keys` (as unwrap's), and new
-  `keys` entries for `material.aws` and `material.gcp`, in each source's syntax. They are checked at the write and
+  kind (`material.sources`). `mint+sign://transit/…` keeps its 0.11.0 meaning, so a source named `transit` (or
+  `generate`) holds no sign keys.
+- **The allowlists for attached keys** are the references' sources, with a field of sign's own: `sign_keys` in
+  `material.azkv`, `material.aws` and `material.gcp` entries, in each source's syntax (first drafted as unwrap's
+  `keys`; changed after the review, so a 0.11.0 `keys` keeps meaning unwrap's only). They are checked at the write and
   at every use. A source's place for made keys (below) is never admitted for an attachment.
 - **Made keys** are kept as 045 keeps a Transit key: their location sits in the secret's row, hidden, and is served
   as `mint+sign://generate`.
@@ -56,7 +57,7 @@ Nothing of 0.11.0 changes. `sealed` (the default) and `transit` keep their refer
 
 ## Azure Key Vault (accepted, the owner 2026-12-12)
 
-- **Attached**: `mint+sign://azkv/<vault>/<key>` (or `<source>/<vault>/<key>`), within `allow[].keys`. The versions
+- **Attached**: `mint+sign://azkv/<vault>/<key>` (or `<source>/<vault>/<key>`), within `allow[].sign_keys`. The versions
   used are enabled, not expired, and past `nbf`.
 - **Made**: `sign.keys: azkv`, `sign.azkv: {vault, hsm}`.
   - **A vault given to the service whole.** Key Vault's RBAC scopes a vault or one key, never a name prefix, so
@@ -65,7 +66,7 @@ Nothing of 0.11.0 changes. `sealed` (the default) and `transit` keep their refer
   - Its role on that vault: `keys/create/action`, `keys/read`, `keys/sign/action`, `keys/delete`,
     `keys/purge/action`, `keys/rotationpolicy/read` and `keys/rotationpolicy/write`.
 - **`rotation_period`** becomes the key's rotation policy (`timeAfterCreate: P<n>D`). Key Vault rotates at most every
-  28 days, so a shorter period, or one in hours or minutes, is `422`.
+  7 days, so a shorter period, or one in hours or minutes, is `422`.
 - **Delete**: delete, then purge. Under purge protection the purge is refused; the key stays recoverable until its
   retention ends, and the service logs that, naming it.
 - **Algorithms**:
@@ -77,11 +78,11 @@ Nothing of 0.11.0 changes. `sealed` (the default) and `transit` keep their refer
 ## AWS KMS (accepted, the owner 2026-12-12)
 
 - **Attached**: `mint+sign://aws/<key>` (or `<source>/<key>`), where `<key>` is a key id, `alias/<name>` or an
-  ARN, within `material.aws.allow[].keys` (key ARNs and alias prefixes).
+  ARN, within `material.aws.allow[].sign_keys` (key ARNs and alias prefixes).
   - A KMS asymmetric key has one key pair and no versions, so `public_keys` lists one key.
   - The key must be `Enabled`: one pending deletion or disabled is gone (`500`).
 - **Made**: `sign.keys: aws`, `sign.aws: {region}`.
-  - The service creates a `SIGN_VERIFY` key of the algorithm's spec and tags it `tresor-sign: <secret's id>`.
+  - The service creates a `SIGN_VERIFY` key of the algorithm's spec and tags it `tresor-sign: <sign.aws.tag>`.
   - The service's IAM policy allows `kms:CreateKey` with that tag on request, and `Sign`, `GetPublicKey`,
     `DescribeKey` and `ScheduleKeyDeletion` only on keys carrying it (`aws:ResourceTag`). No names involved.
 - **Delete**: `ScheduleKeyDeletion` with the shortest window, 7 days. KMS keeps the key pending for that long, unusable;
@@ -97,7 +98,7 @@ Nothing of 0.11.0 changes. `sealed` (the default) and `transit` keep their refer
 ## Google Cloud KMS (accepted, the owner 2026-12-12)
 
 - **Attached**: `mint+sign://gcp/<project>/<location>/<keyring>/<key>` (or `<source>/…`), within
-  `material.gcp.allow[].keys` (key rings or key name prefixes in a project).
+  `material.gcp.allow[].sign_keys` (key rings or key name prefixes in a project).
   - Every version that is `ENABLED` is listed and chosen by its public half.
   - The key's algorithm must be the secret's.
 - **Made**: `sign.keys: gcp`, `sign.gcp: {project, location, keyring, hsm}`.
@@ -141,6 +142,36 @@ Nothing of 0.11.0 changes. `sealed` (the default) and `transit` keep their refer
   - ECDSA's `r‖s` is encoded as DER;
   - a purge refused under purge protection is logged, and the deletion counts;
   - a purge is asked again while the deletion completes.
+
+### After the review
+
+- **Sign's own allowlist field, `sign_keys`**: an Azure entry's `keys` stay unwrap's (a 0.11.0 setting keeps its
+  meaning), and AWS and GCP take the same name. Named aws, gcp and azkv sources hold them; a source named
+  `transit` or `generate` does not (sign's own schemes), and keeps working for references.
+- **AWS**:
+  - a key is resolved by DescribeKey first: its ARN is what the tag check, the reserved compare and the account
+    are judged by, so no alias passes;
+  - a reference is checked at the write and at every use; a check that cannot be answered refuses;
+  - the tag value is `sign.aws.tag` (default `true`), so two deployments in one account never take each other's
+    keys;
+  - only keys in the made keys' account are asked for tags (ListResourceTags is not cross-account);
+  - `sign.aws.region` is required with `sign.keys: aws`, and the maker is wired whenever it is set;
+  - a quota at CreateKey is 503;
+  - `KMSInvalidStateException` at deletion counts only when the key is pending deletion.
+- **The key list cache** is keyed by store kind (`made/` or `ref/`) and by algorithm, so a reference never reads a
+  made key's list, and one algorithm's checks never serve another's.
+- **Store checks at a replace** (algorithm, rotation, `signature_context`) are those of the store the kept key is in,
+  not of `sign.keys` now.
+- **Key Vault**:
+  - rotation at least every 7 days (Key Vault's minimum rotation time);
+  - the deletion is waited for (`GetDeletedKey`), then the key is purged;
+  - a refused purge is logged, also when the write made the key and did not store it.
+- **Cloud KMS**:
+  - `sign.gcp.project` is a project's id;
+  - the made ring and the service's own keys are compared past the project, so another spelling of it passes no
+    reference;
+  - a made key named outside the ring is refused;
+  - a key that will not be the secret's (a timeout, a failure while waiting) has its destruction scheduled.
 
 ## Compatibility
 

@@ -33,13 +33,14 @@ type Vault struct {
 	t   *testing.T
 	srv *httptest.Server
 
-	mu       sync.Mutex
-	keys     map[string][]*fakeVersion
-	Deleted  map[string]bool
-	Policies map[string]json.RawMessage
-	Protect  bool              // purge protection: a purge is 403
-	Fail     int               // every request answers this status
-	Created  []json.RawMessage // the creations' bodies
+	mu            sync.Mutex
+	keys          map[string][]*fakeVersion
+	Deleted       map[string]bool
+	pendingDelete map[string]int
+	Policies      map[string]json.RawMessage
+	Protect       bool              // purge protection: a purge is 403
+	Fail          int               // every request answers this status
+	Created       []json.RawMessage // the creations' bodies
 }
 
 type fakeVersion struct {
@@ -52,7 +53,7 @@ type fakeVersion struct {
 
 // NewVault starts a vault, closed with the test.
 func NewVault(t *testing.T) *Vault {
-	v := &Vault{t: t, keys: map[string][]*fakeVersion{}, Deleted: map[string]bool{}, Policies: map[string]json.RawMessage{}}
+	v := &Vault{t: t, keys: map[string][]*fakeVersion{}, Deleted: map[string]bool{}, pendingDelete: map[string]int{}, Policies: map[string]json.RawMessage{}}
 	v.srv = httptest.NewTLSServer(http.HandlerFunc(v.serve))
 	t.Cleanup(v.srv.Close)
 	return v
@@ -146,6 +147,17 @@ func (v *Vault) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
 	switch {
+	case len(parts) == 2 && parts[0] == "deletedkeys" && r.Method == http.MethodGet:
+		switch {
+		case !v.Deleted[parts[1]]:
+			fakeError(w, http.StatusNotFound, "KeyNotFound")
+		case v.pendingDelete[parts[1]] > 0: // the deletion still completing
+			v.pendingDelete[parts[1]]--
+			fakeError(w, http.StatusNotFound, "KeyNotFound")
+		default:
+			fakeAnswer(w, http.StatusOK, map[string]any{"recoveryId": v.srv.URL + "/deletedkeys/" + parts[1]})
+		}
+		return
 	case len(parts) == 2 && parts[0] == "deletedkeys" && r.Method == http.MethodDelete:
 		switch {
 		case !v.Deleted[parts[1]]:
@@ -207,8 +219,9 @@ func (v *Vault) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		_ = json.Unmarshal(raw, &p)
 		for _, a := range p.LifetimeActions {
-			if a.Trigger.TimeAfterCreate != "" && a.Trigger.TimeAfterCreate < "P28D" && len(a.Trigger.TimeAfterCreate) <= 4 {
-				fakeError(w, http.StatusBadRequest, "BadParameter") // under 28 days (P1D-P27D)
+			var days int
+			if _, err := fmt.Sscanf(a.Trigger.TimeAfterCreate, "P%dD", &days); a.Trigger.TimeAfterCreate != "" && (err != nil || days < 7) {
+				fakeError(w, http.StatusBadRequest, "BadParameter") // Key Vault's minimum rotation time: 7 days
 				return
 			}
 		}
@@ -217,6 +230,7 @@ func (v *Vault) serve(w http.ResponseWriter, r *http.Request) {
 	case len(parts) == 2 && r.Method == http.MethodDelete:
 		delete(v.keys, name)
 		v.Deleted[name] = true
+		v.pendingDelete[name] = 2 // read as missing twice before the deletion completes
 		fakeAnswer(w, http.StatusOK, map[string]any{"recoveryId": v.srv.URL + "/deletedkeys/" + name})
 	case len(parts) == 3 && r.Method == http.MethodGet:
 		for _, ver := range versions {

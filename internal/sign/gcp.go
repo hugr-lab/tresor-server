@@ -249,6 +249,14 @@ func (m GCPMaker) Make(ctx context.Context, a Algorithm, rotation string) (strin
 	if err != nil {
 		return "", gcpClassify(err, true)
 	}
+	if !strings.HasPrefix(key.GetName(), m.KeyRing+"/cryptoKeys/") {
+		return "", fmt.Errorf("%w: Cloud KMS named a key outside the key ring", material.ErrKeyFault)
+	}
+	// a key that is not to be the secret's goes (best effort: its versions' destruction scheduled)
+	orphan := func(err error) (string, error) {
+		_ = m.Destroy(context.WithoutCancel(ctx), key.GetName())
+		return "", err
+	}
 	// the first version generates behind the call: the key is the secret's once it signs
 	deadline := time.Now().Add(gcpGenerating)
 	for {
@@ -257,16 +265,15 @@ func (m GCPMaker) Make(ctx context.Context, a Algorithm, rotation string) (strin
 		case err == nil && v.GetState() == kmspb.CryptoKeyVersion_ENABLED:
 			return key.GetName(), nil
 		case err == nil && v.GetState() != kmspb.CryptoKeyVersion_PENDING_GENERATION:
-			_ = m.Destroy(context.WithoutCancel(ctx), key.GetName())
-			return "", fmt.Errorf("%w: the key's version did not generate (%s)", material.ErrKeyFault, v.GetState())
+			return orphan(fmt.Errorf("%w: the key's version did not generate (%s)", material.ErrKeyFault, v.GetState()))
 		case err != nil && !errors.Is(gcpClassify(err, false), material.ErrKeyGone):
-			return "", gcpClassify(err, false)
+			return orphan(gcpClassify(err, false))
 		case time.Now().After(deadline):
-			return "", fmt.Errorf("%w: the key's version is still generating", material.ErrKeyUnavailable)
+			return orphan(fmt.Errorf("%w: the key's version is still generating", material.ErrKeyUnavailable))
 		}
 		select {
 		case <-ctx.Done():
-			return "", gcpClassify(ctx.Err(), false)
+			return orphan(gcpClassify(ctx.Err(), false))
 		case <-time.After(gcpPoll):
 		}
 	}
@@ -333,12 +340,14 @@ func (s GCPSource) Parse(where string) (string, error) {
 		return "", errors.New("is no <project>/<location>/<keyring>/<key> of Cloud KMS")
 	}
 	ring := "projects/" + m[1] + "/locations/" + m[2] + "/keyRings/" + m[3]
-	if ring == s.Made {
+	key := ring + "/cryptoKeys/" + m[4]
+	// compared past the project: a project is named by its id or its number, so a ring of the same location and
+	// name in any project is refused - more than needed, never less
+	if s.Made != "" && gcpPastProject(ring) == gcpPastProject(s.Made) {
 		return "", errors.New("names a key in the key ring of the service's own made keys: never a reference's")
 	}
-	key := ring + "/cryptoKeys/" + m[4]
 	for _, r := range s.Reserved {
-		if r, _, _ = strings.Cut(r, "/cryptoKeyVersions/"); r == key {
+		if r, _, _ = strings.Cut(r, "/cryptoKeyVersions/"); gcpPastProject(r) == gcpPastProject(key) {
 			return "", errors.New("names the service's own key (its KEK, its client_auth key)")
 		}
 	}
@@ -354,6 +363,14 @@ func (s GCPSource) Parse(where string) (string, error) {
 		}
 	}
 	return "", errors.New("names a key outside the source's allowlist (allow[].keys)")
+}
+
+// gcpPastProject is a Cloud KMS name past projects/<project>/.
+func gcpPastProject(name string) string {
+	if _, rest, ok := strings.Cut(strings.TrimPrefix(name, "projects/"), "/"); ok {
+		return rest
+	}
+	return name
 }
 
 func (s GCPSource) Versions(ctx context.Context, key string, a Algorithm) ([]Version, error) {

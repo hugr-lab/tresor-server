@@ -27,7 +27,9 @@ type KMS struct {
 	t    *testing.T
 	mu   sync.Mutex
 	keys map[string]*kmsKey
-	n    int
+	// aliases: alias/<name> to a key's ARN
+	aliases map[string]string
+	n       int
 	// Fail answers every call with this error code; Signed are the message types Sign was given.
 	Fail   string
 	Signed []types.MessageType
@@ -41,7 +43,17 @@ type kmsKey struct {
 }
 
 // NewKMS is an empty KMS.
-func NewKMS(t *testing.T) *KMS { return &KMS{t: t, keys: map[string]*kmsKey{}} }
+func NewKMS(t *testing.T) *KMS {
+	return &KMS{t: t, keys: map[string]*kmsKey{}, aliases: map[string]string{}}
+}
+
+// Alias names a key alias/<name>: DescribeKey, GetPublicKey and Sign resolve it (as an alias or its ARN),
+// ListResourceTags does not (KMS's takes a key id or ARN only).
+func (k *KMS) Alias(name, arn string) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.aliases["alias/"+name] = arn
+}
 
 func apiError(code string) error { return &smithy.GenericAPIError{Code: code, Message: code} }
 
@@ -76,14 +88,26 @@ func (k *KMS) Keys() []string {
 }
 
 func (k *KMS) find(id *string) (*kmsKey, error) {
+	_, key, err := k.resolve(aws.ToString(id))
+	return key, err
+}
+
+// resolve is a key by its ARN, an alias/<name>, or an alias's ARN: the key's ARN.
+func (k *KMS) resolve(id string) (string, *kmsKey, error) {
 	if k.Fail != "" {
-		return nil, apiError(k.Fail)
+		return "", nil, apiError(k.Fail)
 	}
-	key := k.keys[aws.ToString(id)]
+	if i := strings.Index(id, ":alias/"); i >= 0 && strings.HasPrefix(id, "arn:aws:kms:") {
+		id = id[i+1:]
+	}
+	if arn, ok := k.aliases[id]; ok {
+		id = arn
+	}
+	key := k.keys[id]
 	if key == nil {
-		return nil, apiError("NotFoundException")
+		return "", nil, apiError("NotFoundException")
 	}
-	return key, nil
+	return id, key, nil
 }
 
 func (k *KMS) CreateKey(_ context.Context, in *kms.CreateKeyInput, _ ...func(*kms.Options)) (*kms.CreateKeyOutput, error) {
@@ -128,11 +152,11 @@ func (k *KMS) CreateKey(_ context.Context, in *kms.CreateKeyInput, _ ...func(*km
 func (k *KMS) DescribeKey(_ context.Context, in *kms.DescribeKeyInput, _ ...func(*kms.Options)) (*kms.DescribeKeyOutput, error) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	key, err := k.find(in.KeyId)
+	arn, key, err := k.resolve(aws.ToString(in.KeyId))
 	if err != nil {
 		return nil, err
 	}
-	return &kms.DescribeKeyOutput{KeyMetadata: &types.KeyMetadata{Arn: in.KeyId, KeySpec: key.spec, KeyState: key.state,
+	return &kms.DescribeKeyOutput{KeyMetadata: &types.KeyMetadata{Arn: &arn, KeyId: &arn, KeySpec: key.spec, KeyState: key.state,
 		KeyUsage: types.KeyUsageTypeSignVerify}}, nil
 }
 
@@ -206,6 +230,9 @@ func (k *KMS) ScheduleKeyDeletion(_ context.Context, in *kms.ScheduleKeyDeletion
 func (k *KMS) ListResourceTags(_ context.Context, in *kms.ListResourceTagsInput, _ ...func(*kms.Options)) (*kms.ListResourceTagsOutput, error) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
+	if strings.Contains(aws.ToString(in.KeyId), "alias/") {
+		return nil, apiError("InvalidArnException")
+	}
 	key, err := k.find(in.KeyId)
 	if err != nil {
 		return nil, err

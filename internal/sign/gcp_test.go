@@ -131,4 +131,13 @@ func TestGCPSourceReserved(t *testing.T) {
 	if _, err := s.Parse("corp-keys/europe-west1/idp/assertion"); err == nil {
 		t.Fatal("the service's own key admitted")
 	}
+	// a project is its id or its number: the service's keys and ring are compared past it
+	s.Reserved = []string{"projects/123456789012/locations/europe-west1/keyRings/idp/cryptoKeys/assertion"}
+	if _, err := s.Parse("corp-keys/europe-west1/idp/assertion"); err == nil {
+		t.Fatal("the service's own key, configured by its project's number, admitted")
+	}
+	s.Made = "projects/123456789012/locations/europe-west1/keyRings/tresor-sign"
+	if _, err := s.Parse("corp-keys/europe-west1/tresor-sign/k1"); err == nil {
+		t.Fatal("the made ring, named by another spelling of its project, admitted")
+	}
 }

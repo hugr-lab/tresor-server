@@ -72,7 +72,9 @@ func awsClassify(err error, creating bool) error {
 			return fmt.Errorf("%w (KMS: %s)", material.ErrKeyGone, code)
 		case "ThrottlingException", "KMSInternalException", "DependencyTimeoutException", "KeyUnavailableException":
 			return fmt.Errorf("%w (KMS: %s)", material.ErrKeyUnavailable, code)
-		case "ValidationException", "UnsupportedOperationException", "LimitExceededException":
+		case "LimitExceededException":
+			return fmt.Errorf("%w (KMS: %s)", material.ErrKeyUnavailable, code) // a quota, not the key's kind
+		case "ValidationException", "UnsupportedOperationException":
 			if creating {
 				return fmt.Errorf("%w (KMS: %s)", ErrKeyType, code)
 			}
@@ -84,17 +86,59 @@ func awsClassify(err error, creating bool) error {
 	return fmt.Errorf("%w (KMS: unreachable)", material.ErrKeyUnavailable)
 }
 
-// awsVersion is a KMS key's one key pair: an asymmetric key has no versions. It must be enabled, and of the
-// algorithm's spec.
-func awsVersion(ctx context.Context, c AWSKMS, key string, a Algorithm) ([]Version, error) {
+// awsDescribe is a key's metadata, an alias or an id resolved: its ARN is KMS's own.
+func awsDescribe(ctx context.Context, c AWSKMS, key string) (*types.KeyMetadata, error) {
 	ctx, cancel := context.WithTimeout(ctx, awsTimeout)
 	defer cancel()
 	d, err := c.DescribeKey(ctx, &kms.DescribeKeyInput{KeyId: &key})
 	if err != nil {
 		return nil, awsClassify(err, false)
 	}
+	if d.KeyMetadata == nil || d.KeyMetadata.Arn == nil {
+		return nil, fmt.Errorf("%w: KMS described no key", material.ErrKeyFault)
+	}
+	return d.KeyMetadata, nil
+}
+
+// errNotTagged: the key does not carry the service's tag.
+var errNotTagged = errors.New("not the service's key")
+
+// awsTagged is whether a key (by its ARN) carries tag AWSTag of value: errNotTagged when it does not, any other error
+// fails closed.
+func awsTagged(ctx context.Context, c AWSKMS, arn, value string) error {
+	ctx, cancel := context.WithTimeout(ctx, awsTimeout)
+	defer cancel()
+	tags, err := c.ListResourceTags(ctx, &kms.ListResourceTagsInput{KeyId: &arn})
+	if err != nil {
+		return awsClassify(err, false)
+	}
+	for _, t := range tags.Tags {
+		if aws.ToString(t.TagKey) == AWSTag && aws.ToString(t.TagValue) == value {
+			return nil
+		}
+	}
+	return errNotTagged
+}
+
+// awsArnAccount is an ARN's account.
+func awsArnAccount(arn string) string {
+	parts := strings.Split(arn, ":")
+	if len(parts) < 6 {
+		return ""
+	}
+	return parts[4]
+}
+
+// awsVersion is a KMS key's one key pair: an asymmetric key has no versions. It must be enabled, and of the
+// algorithm's spec.
+func awsVersion(ctx context.Context, c AWSKMS, key string, a Algorithm) ([]Version, error) {
+	md, err := awsDescribe(ctx, c, key)
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, awsTimeout)
+	defer cancel()
 	spec, _, _ := awsSpec(a)
-	md := d.KeyMetadata
 	switch {
 	case md == nil || md.KeyState != types.KeyStateEnabled:
 		return nil, fmt.Errorf("%w: the KMS key is not enabled", material.ErrKeyGone)
@@ -162,6 +206,14 @@ func externalMu(pub PublicKey, msg []byte) ([]byte, error) {
 // generated in KMS (never exportable). KMS rotates no asymmetric key: a new key is a new secret.
 type AWSMaker struct {
 	KMS AWSKMS
+	Tag string // the value of its tag (default "true"): the deployment's
+}
+
+func (m AWSMaker) tag() string {
+	if m.Tag == "" {
+		return "true"
+	}
+	return m.Tag
 }
 
 func (m AWSMaker) Serves(a Algorithm) bool { _, _, ok := awsSpec(a); return ok }
@@ -170,18 +222,16 @@ func (m AWSMaker) Rotates() bool { return false }
 
 // owns: the key carries the service's tag - a key the service made, never one a row merely names.
 func (m AWSMaker) owns(ctx context.Context, key string) error {
-	ctx, cancel := context.WithTimeout(ctx, awsTimeout)
-	defer cancel()
-	tags, err := m.KMS.ListResourceTags(ctx, &kms.ListResourceTagsInput{KeyId: &key})
+	md, err := awsDescribe(ctx, m.KMS, key)
 	if err != nil {
-		return awsClassify(err, false)
+		return err
 	}
-	for _, t := range tags.Tags {
-		if aws.ToString(t.TagKey) == AWSTag {
-			return nil
-		}
+	if err := awsTagged(ctx, m.KMS, aws.ToString(md.Arn), m.tag()); errors.Is(err, errNotTagged) {
+		return fmt.Errorf("%w: the KMS key does not carry the service's tag (%s)", material.ErrKeyFault, AWSTag)
+	} else if err != nil {
+		return err
 	}
-	return fmt.Errorf("%w: the KMS key does not carry the service's tag (%s)", material.ErrKeyFault, AWSTag)
+	return nil
 }
 
 func (m AWSMaker) Versions(ctx context.Context, key string, a Algorithm) ([]Version, error) {
@@ -212,7 +262,7 @@ func (m AWSMaker) Make(ctx context.Context, a Algorithm, rotation string) (strin
 	defer cancel()
 	out, err := m.KMS.CreateKey(ctx, &kms.CreateKeyInput{KeySpec: spec, KeyUsage: types.KeyUsageTypeSignVerify,
 		Origin: types.OriginTypeAwsKms, Description: aws.String("a signing key of tresor-server (spec 046)"),
-		Tags: []types.Tag{{TagKey: aws.String(AWSTag), TagValue: aws.String("true")}}})
+		Tags: []types.Tag{{TagKey: aws.String(AWSTag), TagValue: aws.String(m.tag())}}})
 	if err != nil {
 		return "", awsClassify(err, true)
 	}
@@ -242,8 +292,14 @@ func (m AWSMaker) Destroy(ctx context.Context, key string) error {
 	defer cancel()
 	_, err := m.KMS.ScheduleKeyDeletion(ctx, &kms.ScheduleKeyDeletionInput{KeyId: &key, PendingWindowInDays: aws.Int32(7)})
 	var ae smithy.APIError
-	if errors.As(err, &ae) && (ae.ErrorCode() == "NotFoundException" || ae.ErrorCode() == "KMSInvalidStateException") {
-		return nil // gone, or pending deletion already
+	if errors.As(err, &ae) && ae.ErrorCode() == "NotFoundException" {
+		return nil
+	}
+	if errors.As(err, &ae) && ae.ErrorCode() == "KMSInvalidStateException" {
+		// pending deletion already - or another state, which is no destruction
+		if md, derr := awsDescribe(ctx, m.KMS, key); derr == nil && md.KeyState == types.KeyStatePendingDeletion {
+			return nil
+		}
 	}
 	return awsClassify(err, false)
 }
@@ -259,6 +315,9 @@ type AWSSource struct {
 	// Reserved are the service's own KMS keys (its KEK, its assertion keys), as configured: compared by the ARN KMS
 	// answers for each, so no alias or id of one passes.
 	Reserved []string
+	// MadeAccount is the account the service makes its keys in, and Tag their tag's value: a key there carrying it
+	// is a made key, never a reference's. Empty: the service makes none in KMS.
+	MadeAccount, Tag string
 }
 
 func (s AWSSource) Parse(where string) (string, error) {
@@ -273,43 +332,39 @@ func (s AWSSource) Parse(where string) (string, error) {
 	return "", errors.New("names a key outside the source's allowlist (allow[].keys)")
 }
 
-// reserved: the key is one of the service's own, by the ARN KMS answers for it and for each of them.
-func (s AWSSource) reserved(ctx context.Context, key string) error {
-	if len(s.Reserved) == 0 {
-		return nil
-	}
-	ctx, cancel := context.WithTimeout(ctx, awsTimeout)
-	defer cancel()
-	arnOf := func(k string) (string, error) {
-		d, err := s.KMS.DescribeKey(ctx, &kms.DescribeKeyInput{KeyId: &k})
-		if err != nil || d.KeyMetadata == nil {
-			return "", awsClassify(err, false)
-		}
-		return aws.ToString(d.KeyMetadata.Arn), nil
-	}
-	arn, err := arnOf(key)
+// CheckAttach refuses a key that is none of a reference's (spec 046): one of the service's own (by the ARN KMS answers
+// for it and for each of them), or one it made (its tag, in its account). Any failure to tell fails closed.
+func (s AWSSource) CheckAttach(ctx context.Context, key string) error {
+	md, err := awsDescribe(ctx, s.KMS, key)
 	if err != nil {
 		return err
 	}
+	arn := aws.ToString(md.Arn)
 	for _, r := range s.Reserved {
 		if r == key || r == arn {
 			return fmt.Errorf("%w: the service's own key (its KEK, its client_auth key), never a reference's", material.ErrKeyFault)
 		}
-		if other, err := arnOf(r); err == nil && other == arn {
+		if other, err := awsDescribe(ctx, s.KMS, r); err == nil && aws.ToString(other.Arn) == arn {
 			return fmt.Errorf("%w: the service's own key (its KEK, its client_auth key), never a reference's", material.ErrKeyFault)
+		}
+	}
+	if s.MadeAccount != "" && awsArnAccount(arn) == s.MadeAccount {
+		tag := s.Tag
+		if tag == "" {
+			tag = "true"
+		}
+		switch err := awsTagged(ctx, s.KMS, arn, tag); {
+		case err == nil:
+			return fmt.Errorf("%w: a key the service made, never a reference's", material.ErrKeyFault)
+		case !errors.Is(err, errNotTagged):
+			return err
 		}
 	}
 	return nil
 }
 
 func (s AWSSource) Versions(ctx context.Context, key string, a Algorithm) ([]Version, error) {
-	if err := s.reserved(ctx, key); err != nil {
-		return nil, err
-	}
-	// a key the service made serves only the secret it was made for (tresor specs/060)
-	if err := (AWSMaker{KMS: s.KMS}).owns(ctx, key); err == nil {
-		return nil, fmt.Errorf("%w: a key the service made, never a reference's", material.ErrKeyFault)
-	} else if !errors.Is(err, material.ErrKeyFault) {
+	if err := s.CheckAttach(ctx, key); err != nil {
 		return nil, err
 	}
 	return awsVersion(ctx, s.KMS, key, a)

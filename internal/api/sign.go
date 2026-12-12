@@ -183,25 +183,7 @@ func (s *Server) checkSign(ctx context.Context, c *auth.Caller, typ string, para
 				return nil, errors.New("public_keys is not given beside mint+sign://generate: the service makes the key")
 			}
 		}
-		kind := s.cfg.Sign.KeysOr()
-		if kind == config.SignKeysSealed {
-			if p.rotation != "" {
-				return nil, errors.New("rotation_period: the service's own key store does not rotate keys (a new key is a new secret)")
-			}
-			return p, nil
-		}
-		mk := s.maker(kind)
-		switch {
-		case mk == nil:
-			return nil, fmt.Errorf("the service's key store (%s) is not connected", kind)
-		case !mk.Serves(alg):
-			return nil, fmt.Errorf("the service's key store (%s) makes no %s keys", kind, alg.Name)
-		case p.rotation != "" && !mk.Rotates():
-			return nil, fmt.Errorf("rotation_period: the service's key store (%s) does not rotate its keys (a new key is a new secret)", kind)
-		case p.signature != "":
-			return nil, fmt.Errorf("signature_context: not with the service's key store in %s (the sealed store signs with one)", kind)
-		}
-		return p, nil
+		return p, nil // the store's own checks are prepareSign's: the store a new key's, or a kept key's
 	}
 	if p.rotation != "" {
 		return nil, errors.New("rotation_period is only beside mint+sign://generate")
@@ -227,8 +209,21 @@ func (s *Server) checkSign(ctx context.Context, c *auth.Caller, typ string, para
 		if src == nil {
 			return nil, fmt.Errorf("parameter %q: %q is no source whose keys sign (azkv, aws, gcp, or a named one of theirs)", p.param, p.ref.Scheme)
 		}
-		if _, err := src.Parse(p.ref.Where); err != nil {
+		key, err := src.Parse(p.ref.Where)
+		if err != nil {
 			return nil, fmt.Errorf("parameter %q %v", p.param, err)
+		}
+		// a source that tells a made or the service's own key by asking the store (AWS: by its ARN, its tag)
+		if ca, ok := src.(interface {
+			CheckAttach(ctx context.Context, key string) error
+		}); ok {
+			if err := ca.CheckAttach(ctx, key); err != nil {
+				if errors.Is(err, material.ErrKeyFault) || errors.Is(err, material.ErrKeyGone) {
+					return nil, fmt.Errorf("parameter %q: %v", p.param, err)
+				}
+				s.log.Warn("a key store could not be asked at a write", "source", p.ref.Scheme, "reason", err.Error())
+				return nil, fmt.Errorf("%w: parameter %q: the key's store could not be asked now - try again", errKeyUnavailable, p.param)
+			}
 		}
 		return p, nil
 	}
@@ -354,6 +349,14 @@ func (s *Server) prepareSign(ctx context.Context, name string, plan *signPlan, i
 			return nil, fmt.Errorf("%w: mint+sign://generate over a secret whose keys were made outside - delete the secret to stop signing", errInvalid)
 		}
 	}
+	// the store's own checks: a kept key's store, or where a new key goes
+	kind := s.cfg.Sign.KeysOr()
+	if sw.kept != nil {
+		kind = sw.kept.Store
+	}
+	if err := s.storeServes(kind, plan); err != nil {
+		return nil, err
+	}
 	if sw.kept != nil {
 		// a replace keeps the key: checked now as the guard will, so a refused replace never reaches the store
 		if ifMatch != "" && ifMatch != "*" && ifMatch != strconv.Quote(strconv.FormatInt(cur.Version, 10)) {
@@ -381,6 +384,29 @@ func (s *Server) prepareSign(ctx context.Context, name string, plan *signPlan, i
 	}
 	sw.made = made
 	return sw, nil
+}
+
+// storeServes: the store of kind makes or keeps a key of the plan - its algorithm, a rotation where it rotates, a
+// signature_context in the service's own store only - or the write's 422.
+func (s *Server) storeServes(kind string, plan *signPlan) error {
+	if kind == config.SignKeysSealed {
+		if plan.rotation != "" {
+			return fmt.Errorf("%w: rotation_period: the service's own key store does not rotate keys (a new key is a new secret)", errInvalid)
+		}
+		return nil
+	}
+	mk := s.maker(kind)
+	switch {
+	case mk == nil:
+		return fmt.Errorf("%w: the service's key store (%s) is not connected", errInvalid, kind)
+	case !mk.Serves(plan.alg):
+		return fmt.Errorf("%w: the service's key store (%s) makes no %s keys", errInvalid, kind, plan.alg.Name)
+	case plan.rotation != "" && !mk.Rotates():
+		return fmt.Errorf("%w: rotation_period: the service's key store (%s) does not rotate its keys (a new key is a new secret)", errInvalid, kind)
+	case plan.signature != "":
+		return fmt.Errorf("%w: signature_context: not with the service's key store in %s (the sealed store signs with one)", errInvalid, kind)
+	}
+	return nil
 }
 
 // keepsMade: a replace over a secret whose key the service made keeps its algorithm and the param holding generate
@@ -521,20 +547,28 @@ func (s *Server) settle(sw *signWrite, name string) {
 		}
 	}
 	if sw.made != nil && sw.made.Store != "sealed" && !sameMade(sw.made, held) {
-		if mk, key, err := s.madeStore(*sw.made); err == nil {
-			if err := mk.Destroy(ctx, key); err != nil && !errors.Is(err, sign.ErrPurgeRefused) {
-				s.log.Error("a signing key made for a write that did not store it was not destroyed: destroy it in its store",
-					"store", sw.made.Store, "key", key, "reason", err.Error())
-			}
+		mk, key, err := s.madeStore(*sw.made)
+		if err == nil {
+			err = mk.Destroy(ctx, key)
+		}
+		switch {
+		case errors.Is(err, sign.ErrPurgeRefused):
+			s.log.Warn("a signing key made for a write that did not store it was deleted; its store keeps it recoverable for its retention",
+				"store", sw.made.Store, "key", key)
+		case err != nil:
+			s.log.Error("a signing key made for a write that did not store it was not destroyed: destroy it in its store",
+				"store", sw.made.Store, "key", sw.made.Mount+sw.made.Vault+"/"+sw.made.Name+sw.made.Key, "reason", err.Error())
 		}
 	}
 	if sw.rotationSet && sameMade(sw.kept, held) {
 		if now, _ := sign.ParseRotation(cur.Params); now != sw.plan.rotation {
-			if mk, key, err := s.madeStore(*sw.kept); err == nil {
-				if err := mk.SetRotation(ctx, key, sw.rotationOld); err != nil {
-					s.log.Error("a signing key's rotation set for a replace that was not stored was not set back",
-						"secret", name, "store", sw.kept.Store, "key", key, "reason", err.Error())
-				}
+			mk, key, err := s.madeStore(*sw.kept)
+			if err == nil {
+				err = mk.SetRotation(ctx, key, sw.rotationOld)
+			}
+			if err != nil {
+				s.log.Error("a signing key's rotation set for a replace that was not stored was not set back",
+					"secret", name, "store", sw.kept.Store, "key", key, "reason", err.Error())
 			}
 		}
 	}
@@ -551,7 +585,7 @@ func (s *Server) destroyKey(name string, hidden map[string]json.RawMessage) {
 	defer cancel()
 	mk, key, err := s.madeStore(m)
 	if err == nil {
-		s.signLists.forget(m.Store + ":" + key)
+		s.signLists.forget("made/" + m.Store + ":" + key + "#")
 		err = mk.Destroy(ctx, key)
 	}
 	if errors.Is(err, sign.ErrPurgeRefused) { // destroyed as far as the store allows
@@ -636,16 +670,21 @@ func (l *signLists) entry(key string) *signListEntry {
 	return e
 }
 
-func (l *signLists) forget(key string) {
+// forget drops every list whose id begins with prefix (a key's, whatever the algorithm).
+func (l *signLists) forget(prefix string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	delete(l.entries, key)
+	for k := range l.entries {
+		if strings.HasPrefix(k, prefix) {
+			delete(l.entries, k)
+		}
+	}
 }
 
 // storeVersions are a key's versions that sign, in its store, as read within a minute; fresh reads again now. id
 // names the key across stores (its store's kind and its name there).
 func (s *Server) storeVersions(ctx context.Context, id string, st sign.Store, key string, a sign.Algorithm, fresh bool) ([]sign.Version, time.Time, error) {
-	e := s.signLists.entry(id)
+	e := s.signLists.entry(id + "#" + a.Name) // a list is a key's under one algorithm's checks
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if !fresh && s.now().Before(e.until) {
@@ -673,7 +712,7 @@ func (s *Server) storeOf(sec *state.Secret, ref sign.Ref) (sign.Store, string, s
 		if err != nil {
 			return nil, "", "", err
 		}
-		return mk, key, m.Store + ":" + key, nil
+		return mk, key, "made/" + m.Store + ":" + key, nil
 	case ref.Scheme != "":
 		src := s.signSources[ref.Scheme]
 		if src == nil {
@@ -683,13 +722,13 @@ func (s *Server) storeOf(sec *state.Secret, ref sign.Ref) (sign.Store, string, s
 		if err != nil {
 			return nil, "", "", fmt.Errorf("%w: %v", material.ErrKeyFault, err)
 		}
-		return src, key, ref.Scheme + ":" + key, nil
+		return src, key, "ref/" + ref.Scheme + ":" + key, nil
 	case ref.Mount != "":
 		// a Transit key made outside: within the allowlist as configured now, as unwrap's (spec 039)
 		if !s.signTransitAdmits(ref) {
 			return nil, "", "", fmt.Errorf("%w: the Transit key is not admitted by sign.transit.allow", material.ErrKeyFault)
 		}
-		return s.signTransit(ref.Mount), ref.Key, "transit:" + ref.Mount + "/" + ref.Key, nil
+		return s.signTransit(ref.Mount), ref.Key, "ref/transit:" + ref.Mount + "/" + ref.Key, nil
 	}
 	return nil, "", "", nil
 }
@@ -889,7 +928,7 @@ func (s *Server) mintSign(w http.ResponseWriter, r *http.Request, o *observation
 		if err == nil {
 			sig, err = st.Sign(r.Context(), kname, key.version, a, input)
 		}
-		if err != nil && errors.Is(err, material.ErrKeyFault) {
+		if err != nil && (errors.Is(err, material.ErrKeyFault) || errors.Is(err, material.ErrKeyGone) || errors.Is(err, material.ErrKeyRefused)) {
 			// a version retired in its store since the list was read: read again - no longer listed, the one 422
 			if again, _, rerr := s.signKeys(r.Context(), full, parsed, a, true); rerr == nil &&
 				!slices.ContainsFunc(again, func(k signKey) bool { return k.pub.Fingerprint == key.pub.Fingerprint && k.version != "" }) {
