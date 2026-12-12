@@ -231,6 +231,8 @@ type SignAWS struct {
 	Region string `yaml:"region"` // default aws.region
 }
 
+
+
 // SignGCP is the key ring given whole to the keys the service makes (spec 046).
 type SignGCP struct {
 	Project  string `yaml:"project"`
@@ -714,20 +716,32 @@ type AWSAllow struct {
 	CacheTTL time.Duration `yaml:"cache_ttl"`
 }
 
-// AWSPrefixes is one entry: the prefixes secrets' names must start with (none: all).
+// AWSPrefixes is one entry: the prefixes secrets' names must start with (none: all), and the KMS keys whose names
+// start with Keys - a key id, alias/<name>, or an ARN's start - that sign secrets may reference (spec 046). An entry
+// with keys and no prefixes admits keys only.
 type AWSPrefixes struct {
 	Prefixes []string `yaml:"prefixes"`
+	Keys     []string `yaml:"keys"`
 }
 
 // Prefixes are the allowlist's prefixes, and whether an entry admits every secret.
 func (a AWSAllow) Prefixes() (prefixes []string, all bool) {
 	for _, e := range a.Allow {
-		if len(e.Prefixes) == 0 {
+		if len(e.Prefixes) == 0 && len(e.Keys) == 0 {
 			all = true
 		}
 		prefixes = append(prefixes, e.Prefixes...)
 	}
 	return prefixes, all
+}
+
+// KeyPrefixes are the KMS keys the allowlist admits for sign (spec 046).
+func (a AWSAllow) KeyPrefixes() []string {
+	var out []string
+	for _, e := range a.Allow {
+		out = append(out, e.Keys...)
+	}
+	return out
 }
 
 // validate checks a Secrets Manager allowlist; where names it in errors.
@@ -739,6 +753,11 @@ func (a AWSAllow) validate(where string) error {
 		for _, p := range e.Prefixes {
 			if p == "" || strings.HasPrefix(p, "arn:") {
 				return fmt.Errorf("%s.allow[%d].prefixes: a secret name's start (duckdb/), not an ARN", where, i)
+			}
+		}
+		for _, k := range e.Keys {
+			if k == "" || strings.Contains(k, "..") || (!strings.HasPrefix(k, "arn:aws") && !strings.HasPrefix(k, "alias/") && strings.Contains(k, "/")) {
+				return fmt.Errorf("%s.allow[%d].keys: a KMS key's start - its id, alias/<name>, or an ARN's", where, i)
 			}
 		}
 	}

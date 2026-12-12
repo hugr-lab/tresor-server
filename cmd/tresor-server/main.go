@@ -697,7 +697,29 @@ func signStores(cfg *config.Config) ([]api.Option, error) {
 		}
 		opts = append(opts, api.WithSignMaker(config.SignKeysAzKV, sign.AzKVMaker{Ops: ops, HSM: v.HSM}))
 	}
+	// AWS KMS: made keys found by their tag, in sign.aws.region (or aws.region)
+	if cfg.Sign.KeysOr() == config.SignKeysAWS || cfg.Sign.AWS.Region != "" {
+		a := cfg.AWS
+		if cfg.Sign.AWS.Region != "" {
+			a.Region = cfg.Sign.AWS.Region
+		}
+		ac, err := awsOf(a)
+		if err != nil {
+			return nil, fmt.Errorf("sign.aws: %w", err)
+		}
+		opts = append(opts, api.WithSignMaker(config.SignKeysAWS, sign.AWSMaker{KMS: kms.NewFromConfig(ac)}))
+	}
 	for _, s := range cfg.Sources() {
+		if s.Kind == "aws" {
+			if keys := s.AWSAllow.KeyPrefixes(); len(keys) > 0 {
+				ac, err := awsOf(s.AWS)
+				if err != nil {
+					return nil, fmt.Errorf("material (%s): %w", s.Name, err)
+				}
+				opts = append(opts, api.WithSignSource(s.Name, sign.AWSSource{KMS: kms.NewFromConfig(ac), Allow: keys}))
+			}
+			continue
+		}
 		if s.Kind != "azkv" {
 			continue
 		}

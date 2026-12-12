@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
@@ -708,5 +709,85 @@ func TestSignAzKV(t *testing.T) {
 	f.srv.signLists.forget("azkv:corp-kv/" + outside)
 	if r := f.do("POST", "/v1/secrets/attached/mint", f.alice, mintSignBody(d, "")); r.status != 403 || r.problemType(t) != "mint_refused" {
 		t.Fatalf("refused: %s", r.brief())
+	}
+}
+
+// spec 046, AWS KMS: a key made with the service's tag, its one key pair as public_keys, ML-DSA past 4096 bytes by its
+// external μ, Ed25519 past them the one invalid_input; no rotation; deleted as KMS allows (pending 7 days); a key made
+// outside within the allowlist, never a made one
+func TestSignAWS(t *testing.T) {
+	k := signtest.NewKMS(t)
+	f := newFixtureConfig(t, "", true, `sign: {keys: aws, aws: {region: eu-central-1}}
+`, WithSignMaker("aws", sign.AWSMaker{KMS: k}),
+		WithSignSource("aws", sign.AWSSource{KMS: k, Allow: []string{"arn:aws:kms:eu-central-1:123456789012:key/"}}))
+	if r := f.do("PUT", "/v1/secrets/pq", f.admin, signSecret("ml-dsa-65", sign.GenerateRef, "")); r.status != 201 {
+		t.Fatal(r.brief())
+	}
+	f.do("PUT", "/v1/secrets/pq/grants/a", f.admin, `{"principal":"role:analysts","verbs":["use"]}`)
+	a, _ := sign.Lookup("ml-dsa-65")
+	keys := publicKeysOf(t, f, "pq", f.alice, a)
+	msg := make([]byte, 20000)
+	r := f.do("POST", "/v1/secrets/pq/mint", f.alice, mintSignBody(msg, ""))
+	if r.status != 200 {
+		t.Fatal(r.brief())
+	}
+	sig, _ := base64.StdEncoding.DecodeString(r.json(t)["value"].(string))
+	if err := sign.Verify(a, keys[0], msg, sig, ""); err != nil {
+		t.Fatalf("ML-DSA by external μ: %v", err)
+	}
+	f.do("PUT", "/v1/secrets/ed", f.admin, signSecret("ed25519", sign.GenerateRef, ""))
+	f.do("PUT", "/v1/secrets/ed/grants/a", f.admin, `{"principal":"role:analysts","verbs":["use"]}`)
+	if r := f.do("POST", "/v1/secrets/ed/mint", f.alice, mintSignBody(make([]byte, 5000), "")); r.status != 422 || r.problemType(t) != "invalid_input" {
+		t.Fatalf("Ed25519 past 4096 bytes: %s", r.brief())
+	}
+	if r := f.do("PUT", "/v1/secrets/rot", f.admin, signSecret("ecdsa-p256-sha256", sign.GenerateRef, `,"rotation_period":"90d"`)); r.status != 422 {
+		t.Fatalf("a rotation in KMS: %s", r.brief())
+	}
+	made := k.Keys()
+	if r := f.do("DELETE", "/v1/secrets/pq", f.admin, ""); r.status != 204 {
+		t.Fatal(r.brief())
+	}
+	pending := 0
+	for _, arn := range made {
+		if k.State(arn) == "PendingDeletion" {
+			pending++
+		}
+	}
+	if pending != 1 {
+		t.Fatalf("pending deletion: %d", pending)
+	}
+	// a key made outside, within the allowlist; a made key's ARN never signs for another secret
+	e, _ := sign.Lookup("ecdsa-p256-sha256")
+	outside := k.Add("ECC_NIST_P256")
+	vs, _ := sign.AWSSource{KMS: k}.Versions(context.Background(), outside, e)
+	one, _ := json.Marshal(map[string]any{"type": "VARCHAR[]", "value": []string{base64.StdEncoding.EncodeToString(vs[0].Public.DER)}})
+	if r := f.do("PUT", "/v1/secrets/attached", f.admin, signSecret("ecdsa-p256-sha256", "mint+sign://aws/"+outside, `,"public_keys":`+string(one))); r.status != 201 {
+		t.Fatal(r.brief())
+	}
+	f.do("PUT", "/v1/secrets/attached/grants/a", f.admin, `{"principal":"role:analysts","verbs":["use"]}`)
+	d := hashOf(crypto.SHA256, []byte("x"))
+	r = f.do("POST", "/v1/secrets/attached/mint", f.alice, mintSignBody(d, ""))
+	if r.status != 200 {
+		t.Fatal(r.brief())
+	}
+	sig, _ = base64.StdEncoding.DecodeString(r.json(t)["value"].(string))
+	if err := sign.Verify(e, vs[0].Public, d, sig, ""); err != nil {
+		t.Fatal(err)
+	}
+	f.do("PUT", "/v1/secrets/edk", f.admin, signSecret("ecdsa-p256-sha256", sign.GenerateRef, ""))
+	var madeKey string
+	for _, arn := range k.Keys() {
+		if arn != outside && k.State(arn) == "Enabled" {
+			if !slices.Contains(made, arn) {
+				madeKey = arn
+			}
+		}
+	}
+	if r := f.do("PUT", "/v1/secrets/stolen", f.admin, signSecret("ecdsa-p256-sha256", "mint+sign://aws/"+madeKey, `,"public_keys":`+string(one))); r.status != 201 {
+		t.Fatal(r.brief())
+	}
+	f.do("PUT", "/v1/secrets/stolen/grants/a", f.admin, `{"principal":"role:analysts","verbs":["use"]}`)
+	if r := f.do("POST", "/v1/secrets/stolen/mint", f.alice, mintSignBody(d, "")); r.status != 500 {
+		t.Fatalf("a made key through a reference: %s", r.brief())
 	}
 }
