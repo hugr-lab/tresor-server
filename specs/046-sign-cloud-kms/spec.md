@@ -116,6 +116,32 @@ Nothing of 0.11.0 changes. `sealed` (the default) and `transit` keep their refer
 
   SLH-DSA is `422`: the service cannot verify it before answering.
 
+## As built
+
+- **One interface for all stores** (`internal/sign`):
+  - `Store` lists versions with their public halves and signs by version;
+  - `Maker` adds make, set rotation and destroy;
+  - `Source` adds the allowlist's parse.
+
+  Transit is one implementation, Key Vault, AWS KMS and Cloud KMS are the others. The API keeps a made key's place
+  as `{store, …}` in the hidden param; a 0.11.0 Transit key keeps its `{store: transit, mount, name}`.
+- **The service's own keys are never a reference's**: its KEK, its MAC key, its `client_auth` assertion keys, in
+  Key Vault (as unwrap's), AWS KMS and Cloud KMS. A secret signing with an assertion key would speak for the service
+  to its identity provider. AWS keys are compared by the ARN KMS answers, so no alias or id passes.
+- **An allowlist entry of `keys` only** admits keys, never every secret: in AWS's and GCP's secret allowlists an
+  entry without prefixes admits every secret, and an entry with keys does not.
+- **ML-DSA in AWS KMS** past RAW's 4096 bytes is signed by its external μ (FIPS 204 6.2: SHAKE256(SHAKE256(pk, 64)
+  ‖ 0 ‖ 0 ‖ M, 64)), computed by the service. A test proves it against Go's own verification. Ed25519 past 4096
+  bytes is the one `invalid_input`.
+- **Cloud KMS**:
+  - a made key's first version generates behind the call, so the service waits for it to be ENABLED (60 s at most);
+  - an ML-DSA public key comes as NIST's raw bytes, and the service serves it as a SubjectPublicKeyInfo;
+  - a signature's `InvalidArgument` is the one `invalid_input` (the key and its algorithm are the store's).
+- **Key Vault**:
+  - ECDSA's `r‖s` is encoded as DER;
+  - a purge refused under purge protection is logged, and the deletion counts;
+  - a purge is asked again while the deletion completes.
+
 ## Compatibility
 
 - `sign.keys` gains `azkv`, `aws` and `gcp`. `sealed` stays the default, and `transit` is unchanged.

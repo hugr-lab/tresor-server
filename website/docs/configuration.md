@@ -365,12 +365,17 @@ Web pages that run tresor in DuckDB-wasm call the service from the browser, acro
 
 | Setting | |
 | --- | --- |
-| `sign.keys` | `sealed` (the default): the service's own store, each key sealed in its secret's row under the KEK. `transit`: Vault/OpenBao Transit, through the `vault:` connection. |
+| `sign.keys` | Where new keys are made. `sealed` (the default): the service's own store, each key sealed in its secret's row under the KEK. `transit`: Vault/OpenBao Transit, through the `vault:` connection. `azkv`, `aws`, `gcp`: Azure Key Vault, AWS KMS, Google Cloud KMS (spec 046). |
+| `sign.azkv` | `vault` (a name, or its URL) given whole to the keys the service makes; `hsm`: the `-HSM` kinds. The top-level `azure:` identity. |
+| `sign.aws` | `region` (unset: `aws.region`). Its keys are tagged `tresor-sign`. The top-level `aws:` identity. |
+| `sign.gcp` | `project`, `location`, `keyring`: the key ring given whole; `hsm`: protection level HSM. The service's GCP identity. |
 | `sign.transit.mount` | The Transit mount the service makes keys in: unset, `transit`. |
 | `sign.transit.prefix` | The start of their names, which the service's Vault policy grants: unset, `tresor-sign-`. A reference never names one of these. |
 | `sign.transit.allow` | Transit keys made outside a secret may reference (`mint+sign://transit/<mount>/<key>`): `[{mount, prefixes}]`, no prefixes meaning every key of the mount. |
 
-The rate limit and `cache_ttl` are the mint's (`mint:` above).
+The rate limit and `cache_ttl` are the mint's (`mint:` above). Keys made outside in a cloud store are admitted by
+the references' allowlists (`keys` in `material.azkv`, `material.aws`, `material.gcp` and named sources):
+[Signing keys](signing.md#keys-made-outside).
 
 ### `audit`, `telemetry`
 
