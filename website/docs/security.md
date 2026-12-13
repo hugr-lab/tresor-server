@@ -52,8 +52,9 @@ cosign verify ghcr.io/hugr-lab/charts/tresor-server:0.11.0 \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 
-`:edge` is signed from main: `image.yml@refs/heads/main`. A looser check (any workflow of the repository) would
-also accept a signature made from a branch.
+Only release tags are for running (spec 049). A `:sha-<short>` image is a test build, made by hand from a branch or
+main, and signed from that branch: `image.yml@refs/heads/<branch>`. A looser check (any workflow of the repository,
+any ref) would accept it too: check the tag.
 
 - **Verify a digest, deploy that digest**: a tag can move; `image.tag: v0.11.0@sha256:…` on the chart (the same
   reference in a recipe's image) pins what was verified. A policy controller (Kyverno, Sigstore's policy-controller) can require the

@@ -62,3 +62,4 @@ Research lives in the local, gitignored `design/` folder.
 | [046](046-sign-cloud-kms/spec.md) | `sign` with keys in Azure Key Vault, AWS KMS and Google Cloud KMS: attached, or made by the service | accepted |
 | [047](047-create-prefill/spec.md) | a link to the console's create form fills in the type and the name (`?type=…&name=…`) | accepted |
 | [048](048-audit-lists/spec.md) | lists and whoami in the audit: the caller's principals, how many entries were served | accepted |
+| [049](049-images-on-tags/spec.md) | images from release tags and from manual runs (`:sha-<short>`, for tests); none from main, no `:edge` | accepted |

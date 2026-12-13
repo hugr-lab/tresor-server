@@ -46,5 +46,7 @@ not on a cloud.
 ## The artifacts
 
 - **The image**: `ghcr.io/hugr-lab/tresor-server`, linux/amd64 and linux/arm64, distroless, non-root.
+  `:vX.Y.Z` from a release, nothing else to run. A `:sha-<short>` is a test build made by hand (the Image
+  workflow, run on a branch or main); main's pushes make none (spec 049).
 - **The chart**: `oci://ghcr.io/hugr-lab/charts/tresor-server`; CI lints and installs it with the latest Helm (4.x).
 - Both signed from 0.4, the image with an SBOM and provenance: [Verifying the artifacts](security.md#verifying-the-artifacts).
