@@ -1,19 +1,19 @@
-# The container image (spec 002): built on every PR (no push); pushed to ghcr.io/hugr-lab/tresor-server from
-# main (:edge, :sha-<short>) and from a tag (:vX.Y.Z). linux/amd64 and linux/arm64 - Go cross-compiles, the final
+# The container image (spec 002): built on every PR (no push); pushed to ghcr.io/hugr-lab/tresor-server from a
+# release tag (:vX.Y.Z), and from a manual run on any branch or main (:sha-<short>, for tests) - never on a push to
+# main (spec 049: nothing piles up, no moving tag but the releases'). linux/amd64 and linux/arm64 - Go cross-compiles, the final
 # stage only copies, so no emulation is needed. Spec 022: scanned (Trivy) on every run; a pushed image carries an
 # SBOM and provenance (BuildKit's attestations) and is signed keylessly (cosign: this workflow's OIDC identity).
 name: Image
 
 on:
   push:
-    branches: [main]
     tags: ['v*']
   pull_request:
   workflow_dispatch:
 
 concurrency:
   group: image-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }} # a push to main or a tag runs to its end
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }} # a tag or a manual run runs to its end
 
 permissions:
   contents: read
@@ -74,11 +74,11 @@ jobs:
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: ghcr.io/hugr-lab/tresor-server
-          flavor: latest=false # :edge and :vX.Y.Z only (spec 002)
+          flavor: latest=false # :vX.Y.Z and :sha-<short> only (specs 002, 049)
+          # a release from its tag's push alone: a manual run on a tag makes a test build, never the release again
           tags: |
-            type=edge,branch=main
-            type=sha,prefix=sha-,enable={{is_default_branch}}
-            type=semver,pattern=v{{version}}
+            type=semver,pattern=v{{version}},enable=${{ github.event_name == 'push' }}
+            type=sha,prefix=sha-,enable=${{ github.event_name == 'workflow_dispatch' }}
       # the scan before anything is pushed: the amd64 image, loaded locally
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
@@ -100,7 +100,7 @@ jobs:
         with:
           context: .
           platforms: linux/amd64,linux/arm64
-          push: ${{ steps.meta.outputs.tags != '' }} # a manual run elsewhere than main or a tag: built only
+          push: ${{ steps.meta.outputs.tags != '' }}
           provenance: mode=max
           sbom: true
           tags: ${{ steps.meta.outputs.tags }}

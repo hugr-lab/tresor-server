@@ -58,7 +58,7 @@ ATTACH 'tresor:tresor-app.<environment>.westeurope.azurecontainerapps.io' AS cor
 | `admins` | - | who manages secrets (principals) |
 | `actors` | `[]` | the servers that act for users (delegation grants) |
 | `materialAllow` | this vault, `duckdb-*` | where references may read |
-| `image` | `ghcr.io/hugr-lab/tresor-server:edge` | pin a release tag in production |
+| `image` | `ghcr.io/hugr-lab/tresor-server:v0.11.0` | a release tag; its digest pinned in production |
 | `minReplicas`, `maxReplicas` | 2, 3 | |
 | `prefix` | `tresor` | the resources' names: lower-case letters and digits, a letter first |
 | `location` | the resource group's | |
@@ -73,7 +73,7 @@ The recipe is small on purpose. Tighten it:
   own, and a role for the identity that owns only the `tresor` database.
 - **Other vaults** in the allowlist: *Key Vault Secrets User* for the identity on each.
 - **The KEK**: a rotation policy, then the `<prefix>-rewrap` job ([The KEK](administration/kek.md)).
-- **The image**: a version tag, not `edge`.
+- **The image**: a release tag, never a `sha-*` test build.
 - **Minted secrets** (`token_exchange`): the service's client secret at the IdP as a Container Apps secret,
   in the variable the issuer's `exchange.client_secret_env` names.
 

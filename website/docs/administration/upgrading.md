@@ -34,8 +34,8 @@ title: Upgrading
 4. **The image**, in an upgrade of its own - not with a configuration change:
    - **Kubernetes**: `helm upgrade` with the new chart version (its `appVersion`) or `image.tag`. The
      `refsBeforeUpgrade` hook does not run when the image changes.
-   - **Container Apps**: the recipe again with `-p image=ghcr.io/hugr-lab/tresor-server:<version>`. A version
-     tag, not `edge`.
+   - **Container Apps**: the recipe again with `-p image=ghcr.io/hugr-lab/tresor-server:v<version>`. A release
+     tag, never a `sha-*` test build.
    - **ECS**: `terraform apply -var image=ghcr.io/hugr-lab/tresor-server:v<version>` (the recipe's `image`).
    - **Cloud Run**: `terraform apply -var image_tag=v<version>` (`image` only for an image of your own registry).
    - **Docker, a VM**: the new image or binary, one replica at a time.

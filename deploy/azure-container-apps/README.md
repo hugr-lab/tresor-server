@@ -57,7 +57,7 @@ Parameters:
 | `admins` | - | `TRESOR_POLICY__ADMINS`: who manages secrets (YAML list of principals) |
 | `actors` | `[]` | `TRESOR_POLICY__ACTORS`: the servers that act for users (delegation grants) |
 | `materialAllow` | this vault, names `duckdb-*` | `TRESOR_MATERIAL__AZKV__ALLOW`: where references may read |
-| `image` | `ghcr.io/hugr-lab/tresor-server:edge` | pin a release tag in production |
+| `image` | `ghcr.io/hugr-lab/tresor-server:v0.11.0` | a release tag; its digest pinned in production |
 | `minReplicas`, `maxReplicas` | 2, 3 | |
 
 ## For production
@@ -78,6 +78,6 @@ The recipe is small on purpose. Tighten it:
   User* on the vault, or on the secrets it may read.
 - **The KEK.** Rotate it in the vault (a rotation policy), then run `tresor-server rewrap` (a Container Apps
   job with the same image and settings) so the old versions can be retired.
-- **The image.** Pin a version tag, not `edge`.
+- **The image.** A release tag, never a `sha-*` test build.
 - **Minted secrets** (`token_exchange`) need the service's own client at the IdP. Its secret goes in as a
   Container Apps secret, referenced by the environment variable the issuer's `exchange.client_secret_env` names.

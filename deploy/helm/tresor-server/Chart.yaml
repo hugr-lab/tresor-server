@@ -3,7 +3,7 @@ name: tresor-server
 description: The duckdb-secrets/1 service behind tresor, the DuckDB extension - on any state store (spec 003).
 type: application
 version: 0.1.0
-appVersion: "edge"
+appVersion: "v0.11.0" # the latest release; a release packages the chart with its own
 kubeVersion: ">=1.30.0-0"
 home: https://hugr-lab.github.io/tresor-server/
 sources:
