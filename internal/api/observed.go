@@ -67,9 +67,13 @@ func observedIn(ctx context.Context) *observation {
 	return o
 }
 
-// auditKinds maps a route to what its decision is, for the audit; routes not here (lists, whoami, the
-// discovery, a grants list) are not audited.
+// auditKinds maps a route to what its decision is, for the audit; routes not here (the discovery, a grants list)
+// are not audited.
 var auditKinds = map[string]string{
+	// spec 048: a list and whoami, with the principals the caller came with
+	"GET /v1/secrets":                         audit.KindList,
+	"GET /v1/variables":                       audit.KindList,
+	"GET /v1/whoami":                          audit.KindWhoami,
 	"GET /v1/secrets/{name}":                  audit.KindRead,
 	"GET /v1/variables/{name}":                audit.KindRead,
 	"PUT /v1/secrets/{name}":                  audit.KindWrite,

@@ -15,6 +15,7 @@ import (
 	"github.com/hugr-lab/tresor-server/internal/audit"
 	"github.com/hugr-lab/tresor-server/internal/material"
 	azkv "github.com/hugr-lab/tresor-server/internal/material/azurekeyvault"
+	"github.com/hugr-lab/tresor-server/internal/testidp"
 	"github.com/hugr-lab/tresor-server/internal/traced"
 )
 
@@ -68,7 +69,7 @@ func TestAudit(t *testing.T) {
 	f.do("DELETE", "/v1/secrets/lake/grants/a", f.admin, "")
 	f.do("PUT", "/v1/variables/region", f.admin, `{"value":"eu-west-value"}`)
 	f.do("DELETE", "/v1/secrets/lake", f.admin, "")
-	f.do("GET", "/v1/secrets", f.alice, "") // a list: not audited
+	f.do("GET", "/v1/secrets", f.alice, "") // a list (spec 048): audited with how many, never which
 	es := events(t, buf)
 
 	created := find(es, audit.KindWrite, "ok", "lake")
@@ -101,8 +102,12 @@ func TestAudit(t *testing.T) {
 	if v := find(es, audit.KindWrite, "ok", "region"); v == nil || v.Entry != "variable" {
 		t.Fatalf("a variable's write: %+v", v)
 	}
+	if l := find(es, audit.KindList, "ok", ""); l == nil || l.Entry != "secret" || l.Count == nil || *l.Count != 0 ||
+		!strings.HasPrefix(l.Principal, "subject:") || !slices.Contains(l.Roles, "role:analysts") {
+		t.Fatalf("the list: %+v", l)
+	}
 	for _, e := range es {
-		if e.Kind == "" || e.Name == "" && e.Kind != audit.KindDelegation {
+		if e.Kind == "" || e.Name == "" && e.Kind != audit.KindDelegation && e.Kind != audit.KindList {
 			t.Fatalf("an event of no audited route: %+v", e)
 		}
 	}
@@ -128,10 +133,86 @@ func TestAuditLevels(t *testing.T) {
 		find(es, audit.KindAnnotate, "ok", "lake") == nil {
 		t.Fatalf("changes: %+v", es)
 	}
+	// a list and whoami change nothing: left out when they succeeded, kept when refused (spec 048)
+	buf = audited(f, audit.Changes)
+	f.do("GET", "/v1/secrets", f.alice, "")
+	f.do("GET", "/v1/variables", f.alice, "")
+	f.do("GET", "/v1/whoami", f.alice, "")
+	f.do("GET", "/v1/secrets", "", "")
+	es = events(t, buf)
+	if len(es) != 1 || es[0].Kind != audit.KindList || es[0].Outcome != "denied" || es[0].Reason != "unauthenticated" ||
+		es[0].Count != nil || es[0].Principal != "" {
+		t.Fatalf("changes, lists: %+v", es)
+	}
 	buf = audited(f, audit.Off)
 	f.do("PATCH", "/v1/secrets/lake", f.admin, `{"comment":"y"}`)
 	if buf.Len() != 0 {
 		t.Fatalf("off: %s", buf)
+	}
+}
+
+// a list and whoami (spec 048): the principals the caller came with - its subject (issuer and sub), roles, groups,
+// client - so a list that leaves out a granted secret shows who asked; how many were served, never which
+func TestAuditListAndWhoami(t *testing.T) {
+	f := newFixture(t, "")
+	f.do("PUT", "/v1/secrets/catalog", f.admin, s3Secret)
+	f.do("PUT", "/v1/secrets/catalog/grants/nodes", f.admin, `{"principal":"group:hugr-nodes","verbs":["use"]}`)
+	f.do("PUT", "/v1/secrets/other", f.admin, `{"type":"http","provider":"config","params":{"token":"t0p"}}`)
+	f.do("PUT", "/v1/variables/region", f.admin, `{"value":"eu-west-value"}`)
+	f.do("PUT", "/v1/variables/region/grants/nodes", f.admin, `{"principal":"group:hugr-nodes","verbs":["use"]}`)
+	node := f.idp.Token(t, testidp.Claims{"sub": "node-a-id", "aud": "duckdb-secrets", "azp": "hugr-node-a", "client_id": "hugr-node-a",
+		"groups": []any{"/hugr-nodes"}, "realm_access": map[string]any{"roles": []any{"hugr_node"}}})
+	buf := audited(f, audit.All)
+	f.do("GET", "/v1/secrets", node, "", "X-Correlation-Id", "boot-3")
+	f.do("GET", "/v1/secrets?type=S3", node, "")
+	f.do("GET", "/v1/secrets?type=http", node, "")
+	f.do("GET", "/v1/secrets?type=%01x", node, "") // no name: not recorded as it came
+	f.do("GET", "/v1/variables", node, "")
+	f.do("GET", "/v1/whoami", node, "")
+	f.do("GET", "/v1/whoami", "", "")
+	es := events(t, buf)
+	if len(es) != 7 {
+		t.Fatalf("events: %+v", es)
+	}
+	want := []string{"role:hugr_node", "group:hugr-nodes", "client:hugr-node-a"}
+	for _, e := range es[:6] {
+		if e.Outcome != "ok" || e.Principal != "subject:"+f.idp.URL+"|node-a-id" || !slices.Equal(e.Roles, want) {
+			t.Fatalf("an event of the node: %+v", e)
+		}
+	}
+	count := func(e audit.Event) int {
+		if e.Count == nil {
+			t.Fatalf("a list without its count: %+v", e)
+		}
+		return *e.Count
+	}
+	if e := es[0]; e.Kind != audit.KindList || e.Entry != "secret" || e.Type != "" || count(e) != 1 ||
+		e.CorrelationID != "boot-3" {
+		t.Fatalf("the list: %+v", e)
+	}
+	if e := es[1]; e.Type != "S3" || count(e) != 1 {
+		t.Fatalf("a list by type: %+v", e)
+	}
+	if e := es[2]; e.Type != "http" || count(e) != 0 {
+		t.Fatalf("a list by a type it sees none of: %+v", e)
+	}
+	if e := es[3]; e.Type != "" || count(e) != 0 {
+		t.Fatalf("a filter that is no name: %+v", e)
+	}
+	if e := es[4]; e.Kind != audit.KindList || e.Entry != "variable" || count(e) != 1 {
+		t.Fatalf("a list of variables: %+v", e)
+	}
+	if e := es[5]; e.Kind != audit.KindWhoami || e.Count != nil || e.Entry != "" {
+		t.Fatalf("whoami: %+v", e)
+	}
+	if e := es[6]; e.Kind != audit.KindWhoami || e.Outcome != "denied" || e.Reason != "unauthenticated" {
+		t.Fatalf("whoami with no token: %+v", e)
+	}
+	all := buf.String()
+	for _, never := range []string{"catalog", "other", "region", "hunter2", "t0p", "eu-west-value", node} {
+		if strings.Contains(all, never) {
+			t.Fatal("a list's event names an entry, or holds material, a value or a token")
+		}
 	}
 }
 

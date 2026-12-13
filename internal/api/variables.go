@@ -65,6 +65,8 @@ func (s *Server) listVariables(w http.ResponseWriter, r *http.Request) {
 			out = append(out, variableDescriptor(v, verbs))
 		}
 	}
+	served := len(out)
+	observed(r).event.Count = &served // spec 048: how many, never which
 	writeJSON(w, http.StatusOK, out)
 }
 

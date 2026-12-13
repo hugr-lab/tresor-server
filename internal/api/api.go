@@ -272,6 +272,12 @@ func (s *Server) authed(next http.HandlerFunc) http.HandlerFunc {
 			_, o.event.Entry = s.of(r)
 			o.event.Name = name
 		}
+		if auditKinds[r.Pattern] == audit.KindList { // spec 048: what was listed, and the type asked for, as for a name
+			_, o.event.Entry = s.of(r)
+			if typ := r.URL.Query().Get("type"); typ != "" && validName("", typ) == nil {
+				o.event.Type = typ
+			}
+		}
 		// the scheme is case-insensitive (RFC 9110 §11.1)
 		header := r.Header.Get("Authorization")
 		scheme, raw, ok := strings.Cut(header, " ")
@@ -534,6 +540,8 @@ func (s *Server) listSecrets(w http.ResponseWriter, r *http.Request) {
 			out = append(out, descriptor(sec, verbs))
 		}
 	}
+	served := len(out)
+	observed(r).event.Count = &served // spec 048: how many, never which
 	writeJSON(w, http.StatusOK, out)
 }
 

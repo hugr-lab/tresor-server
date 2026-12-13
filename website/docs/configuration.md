@@ -383,7 +383,7 @@ See [Observability](observability.md).
 
 | Setting | |
 | --- | --- |
-| `audit.level` | `all` (default), `changes` (no successful read or inspection; a reveal is kept), or `off` (nothing). |
+| `audit.level` | `all` (default), `changes` (no successful read, inspection, list or whoami; a reveal is kept), or `off` (nothing). |
 | `telemetry.traces` | `true` (default): spans under tresor's trace. `false`: the audit's `trace_id` only. |
 
 OpenTelemetry's export uses its standard variables: `OTEL_EXPORTER_OTLP_ENDPOINT` (nothing is exported
