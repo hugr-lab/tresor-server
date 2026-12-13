@@ -27,7 +27,7 @@ type Level int
 
 const (
 	All     Level = iota // everything, reads included
-	Changes              // writes, deletes, annotations, grants, delegation, reveals, every refusal; no successful read or inspection
+	Changes              // writes, deletes, annotations, grants, delegation, reveals, every refusal; no successful read, inspection, list or whoami
 	Off                  // nothing (the events are still counted)
 )
 
@@ -58,6 +58,11 @@ const (
 	KindInspect = "inspect"
 	// KindReveal: an administrator asked for the values of parameters not marked secret (spec 010)
 	KindReveal = "reveal"
+	// KindList: the entries a caller may see, listed (spec 048) - how many, never which; with the principals that
+	// decided, so a list that leaves out a granted entry shows who asked
+	KindList = "list"
+	// KindWhoami: the caller's identity as the service took it from the token (spec 048)
+	KindWhoami = "whoami"
 )
 
 // Ref is a reference resolved for a read: where, and the version read - never the value.
@@ -80,6 +85,8 @@ type Event struct {
 	Roles     []string  `json:"roles,omitempty"`
 	Entry     string    `json:"entry,omitempty"` // secret, variable, type (a use-by-type rule, spec 042)
 	Name      string    `json:"name,omitempty"`
+	Type      string    `json:"type,omitempty"`   // a list's type filter (spec 048), as asked when it could be a name
+	Count     *int      `json:"count,omitempty"`  // a list's entries served (spec 048): 0 too; never their names
 	Target    string    `json:"target,omitempty"` // a grant's principal
 	Version   int64     `json:"version,omitempty"`
 	Refs      []Ref     `json:"references,omitempty"`
@@ -127,7 +134,7 @@ func (a *Auditor) Emit(ctx context.Context, e Event) {
 	switch {
 	case a.level == Off:
 		return
-	case a.level == Changes && (e.Kind == KindRead || e.Kind == KindInspect) && e.Outcome == "ok":
+	case a.level == Changes && quiet(e.Kind) && e.Outcome == "ok":
 		return
 	}
 	e.Time, e.Audit = a.now().UTC(), Format
@@ -141,6 +148,11 @@ func (a *Auditor) Emit(ctx context.Context, e Event) {
 		telemetry.Add(ctx, telemetry.AuditDropped)
 	}
 	a.logger.Emit(ctx, record(e))
+}
+
+// quiet: a kind that changes nothing - left out at the changes level when it succeeded.
+func quiet(kind string) bool {
+	return kind == KindRead || kind == KindInspect || kind == KindList || kind == KindWhoami
 }
 
 // record is the event as an OpenTelemetry log record: the kind its body, the fields its attributes; the trace
@@ -167,6 +179,7 @@ func record(e Event) otellog.Record {
 	add("tresor.actor", e.Actor)
 	add("tresor.entry", e.Entry)
 	add("tresor.name", e.Name)
+	add("tresor.type", e.Type)
 	add("tresor.target", e.Target)
 	add("tresor.request_id", e.RequestID)
 	add("tresor.correlation_id", e.CorrelationID)
@@ -185,6 +198,9 @@ func record(e Event) otellog.Record {
 	}
 	if e.Version != 0 {
 		kv = append(kv, attribute.Int64("tresor.version", e.Version))
+	}
+	if e.Count != nil {
+		kv = append(kv, attribute.Int("tresor.count", *e.Count))
 	}
 	if e.Bits != 0 {
 		kv = append(kv, attribute.Int("tresor.bits", e.Bits))

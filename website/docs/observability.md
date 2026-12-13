@@ -30,17 +30,31 @@ Container Apps, AKS and Log Analytics collect stdout with no set-up.
 | `mint` | a token minted or refreshed for a caller (`token_exchange`); `target` is the audience |
 | `inspect` | the console's view of what the service holds: an entry's shape, grants, the service, a references check (spec 010) |
 | `reveal` | the console showed an administrator the parameters not marked secret (spec 010) |
+| `list` | a list of secrets or variables (`entry`); `count` is how many the caller was served, `type` its `?type=` filter (spec 048) |
+| `whoami` | the caller asked who the service takes it for (spec 048) |
 
 - **`outcome`** is `ok`, `denied`, `invalid`, `precondition`, `refused` (the IdP's) or `error`. A refusal
   or an error also has a `reason`, in the protocol's terms (`no_verb`, `not_found`, `unauthenticated`, …).
 - **`principal`** is the caller. **`actor`** is the server acting for the caller under a delegation grant.
   **`roles`** are the principals that decided: the caller's, under a grant the user's own (spec 043).
+- **A list and whoami** (spec 048) carry the principals the caller came with, as for every decision: `principal`
+  (the issuer and the subject), `roles` (its `role:`, `group:` and `client:` principals, as taken from the token).
+  A list that leaves out a secret granted to a group shows whether the caller had that group. A list names no
+  entry, only their `count`; its `type` is recorded only when it could be a name.
+
+  ```json
+  {"time":"2026-12-13T09:12:03Z","audit":"tresor-server/1","kind":"list","outcome":"ok",
+   "principal":"subject:https://idp.example/realms/corp|aa67…",
+   "roles":["role:hugr_node","group:hugr-nodes","client:hugr-node-a"],
+   "entry":"secret","count":4,"request_id":"9c1d0e2f3a4b5c6d"}
+  ```
+
 - **A request that ended with no answer**, cancelled or failed inside, is `error`, with `reason: abandoned`.
 - **An invisible name**: the caller gets the protocol's `404`, and the audit records the name with
   `denied`. Whoever reads the audit sees every name, and who used it.
 - **`audit.level`**:
   - `all` (default): everything;
-  - `changes`: everything but successful reads and inspections (a reveal is kept);
+  - `changes`: everything but successful reads, inspections, lists and whoami (a reveal is kept);
   - `off`: nothing.
 - **To OpenTelemetry**: with an OTLP endpoint, each event is also a log record. Its body is the kind, its
   attributes `tresor.*`, and it carries the trace context.

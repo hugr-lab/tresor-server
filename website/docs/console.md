@@ -38,8 +38,8 @@ A walk through it with screenshots: [Using the console](console-guide.md).
   rules, a references check - are audited as `inspect`, a rule's grant and revoke as `grant` and `revoke` (`entry:
   type`), and Show values as `reveal`, subject to `audit.level` (see
   [Observability](observability.md)); the data keys (`/admin/v1/data-keys`) and the logins (`/admin/v1/logins`)
-  are not audited. The lists come from the protocol's routes, not audited either; a grant or a revoke is audited
-  as the protocol's. Using a secret still needs a grant: an administrator holds no `use` by being one.
+  are not audited. The lists come from the protocol's routes, audited as `list` (spec 048); a grant or a revoke
+  is audited as the protocol's. Using a secret still needs a grant: an administrator holds no `use` by being one.
 
 ## Signing in
 
