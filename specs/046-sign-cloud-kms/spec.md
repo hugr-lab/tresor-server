@@ -1,7 +1,7 @@
 # Spec 046: sign with keys in the cloud key stores - Azure Key Vault, AWS KMS, Google Cloud KMS
 
-- **Status**: accepted (the owner, 2026-12-12: Azure first; then AWS and Google, made keys found by a tag in AWS,
-  their deletion delays documented)
+- **Status**: implemented (#137; released in 0.11.1). Accepted by the owner, 2026-12-12: Azure first; then AWS and
+  Google, made keys found by a tag in AWS, their deletion delays documented.
 - **Date**: 2026-12-12
 - **Author**: tresor-server
 - **With**: spec 045 (`sign`, released in 0.11.0) and tresor specs/060 (protocol.md `#### sign`, `#### Signing

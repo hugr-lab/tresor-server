@@ -1,6 +1,6 @@
 # Spec 049: images from release tags, and test builds by hand
 
-- **Status**: accepted
+- **Status**: implemented (#140; released in 0.11.1)
 - **Date**: 2026-12-13
 - **Author**: the owner (accepted 2026-12-13)
 

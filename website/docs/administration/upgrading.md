@@ -323,6 +323,31 @@ Nothing else: no migration of the Kubernetes store, no CRD changed, no setting r
 - **Versions.** tresor's conformance suite runs at tresor `55300ea` (its main after specs/060). The suite is the same
   as at specs/057; tresor's reference server does not serve `sign`. The recipes' defaults are v0.11.0.
 
+### Upgrading to 0.11.1 (specs 046, 047, 048, 049)
+
+- **Nothing to migrate.** No migration, no CRD change, no setting renamed. Every 0.11.0 secret and setting keeps
+  its meaning.
+- **New, optional: signing keys in the cloud key stores** ([Signing keys](../signing.md#where-the-keys-are),
+  spec 046):
+  - `sign.keys: azkv`, `aws` or `gcp`: the service makes its keys in a vault given to it whole (`sign.azkv.vault`),
+    in a region with its own tag (`sign.aws.region`, `sign.aws.tag`), or in a key ring given to it whole
+    (`sign.gcp`). Each store needs its role or policy, as the page says;
+  - keys an operator made are attached as `mint+sign://<source>/…`, within the new `sign_keys` of the references'
+    allowlists (`material.azkv`, `material.aws`, `material.gcp`, and named sources of those kinds). An Azure
+    entry's `keys` stay the keys an unwrap may use, never sign's.
+- **A link to the console's create form** may fill in the type and the name: `create/secret?type=…&name=…`
+  ([Console](../console.md), spec 047). It fills in a form, nothing more.
+- **More audit events at `audit.level: all`** ([The audit](../observability.md#the-audit), spec 048): a list of
+  secrets or variables is `list`, with how many entries were served (`count`), and `whoami` is `whoami`, each
+  with the caller's principal and roles. A DuckDB attaching lists, the console lists and asks whoami. `changes`
+  leaves out the ones that succeeded.
+- **Images from release tags only** (spec 049). `:edge` is no longer pushed, and the one in ghcr is stale: a
+  deployment on `:edge` moves to a release tag. The Container Apps recipe's default image was `:edge`; it is
+  v0.11.1 now, as the chart's `appVersion`. A `:sha-<short>` image is a test build, never for running
+  ([Verifying the artifacts](../security.md#verifying-the-artifacts)).
+- **Versions.** tresor's conformance suite runs at tresor `55300ea`, as in 0.11.0. The recipes' defaults are
+  v0.11.1.
+
 ## Check
 
 - Every replica ready, on the new version: the console's Service screen names it.
