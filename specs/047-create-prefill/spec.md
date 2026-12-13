@@ -1,6 +1,6 @@
 # Spec 047: a link to the create form fills in the type and the name
 
-- **Status**: accepted
+- **Status**: implemented (#138; released in 0.11.1)
 - **Date**: 2026-12-12
 - **Author**: the owner (accepted 2026-12-12, for 0.11.1)
 

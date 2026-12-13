@@ -1,6 +1,6 @@
 # Spec 048: lists and whoami in the audit
 
-- **Status**: accepted
+- **Status**: implemented (#139; released in 0.11.1)
 - **Date**: 2026-12-13
 - **Author**: the owner (accepted 2026-12-13, for 0.11.1), from a failure in hugr-platform's demo
 

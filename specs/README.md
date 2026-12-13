@@ -59,7 +59,7 @@ Research lives in the local, gitignored `design/` folder.
 | [043](043-delegated-use-user/spec.md) | under a delegation grant, `use` is the user's own - never the server's (tresor specs/059) | implemented |
 | [044](044-seeded-secrets/spec.md) | seeded secrets in the deployment recipes: a Job creates them if absent through the API, with their grants | implemented |
 | [045](045-sign/spec.md) | `sign`: signatures by keys the service holds, and keys it makes (sealed or Transit; tresor specs/060) | implemented |
-| [046](046-sign-cloud-kms/spec.md) | `sign` with keys in Azure Key Vault, AWS KMS and Google Cloud KMS: attached, or made by the service | accepted |
-| [047](047-create-prefill/spec.md) | a link to the console's create form fills in the type and the name (`?type=…&name=…`) | accepted |
-| [048](048-audit-lists/spec.md) | lists and whoami in the audit: the caller's principals, how many entries were served | accepted |
-| [049](049-images-on-tags/spec.md) | images from release tags and from manual runs (`:sha-<short>`, for tests); none from main, no `:edge` | accepted |
+| [046](046-sign-cloud-kms/spec.md) | `sign` with keys in Azure Key Vault, AWS KMS and Google Cloud KMS: attached, or made by the service | implemented |
+| [047](047-create-prefill/spec.md) | a link to the console's create form fills in the type and the name (`?type=…&name=…`) | implemented |
+| [048](048-audit-lists/spec.md) | lists and whoami in the audit: the caller's principals, how many entries were served | implemented |
+| [049](049-images-on-tags/spec.md) | images from release tags and from manual runs (`:sha-<short>`, for tests); none from main, no `:edge` | implemented |

@@ -30,8 +30,8 @@ version of the same product is expected to work; it has not been run.
 ## On the clouds (by hand)
 
 Run live with the scripts in `scripts/dev/`, on the provider's default Kubernetes version of the day. The dates are
-the last runs recorded, all before the 0.4.0 release (2026-10-15): what 0.4 to 0.7 changed is checked by CI above,
-not on a cloud.
+the last runs recorded, most before the 0.4.0 release (2026-10-15): what later releases changed is checked by CI
+above, not on a cloud, unless a row says so.
 
 | Platform | What ran | When |
 | --- | --- | --- |
@@ -42,6 +42,7 @@ not on a cloud.
 | Cloud Run | the recipe: Cloud SQL over Private Service Connect, the jobs | 2026-10-14 |
 | EKS | the chart (the Kubernetes store), IRSA, KMS (an encrypt key and an HMAC key), Secrets Manager, the maintenance jobs | 2026-10-14 |
 | ECS Fargate | the recipe: ALB, RDS PostgreSQL 16 by IAM, the commands' task | 2026-10-14 |
+| Azure Key Vault (signing) | keys the service made (ECDSA, RSA-PSS, RSA), their rotation policy, keys attached within and outside `sign_keys`, delete and purge; with the documented custom role only | 2026-12-12 (0.11.1) |
 
 ## The artifacts
 
