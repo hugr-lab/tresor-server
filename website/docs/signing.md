@@ -37,7 +37,9 @@ curl -X PUT https://tresor.example.com/v1/secrets/release/grants/signer -H "Auth
   verifier reads it again after that.
 - **`signature_context`** (ML-DSA): the FIPS 204 context string, at most 255 bytes. It is the secret's, never the
   caller's.
-- **`rotation_period`** (with Transit only): for example `90d`. Transit rotates the key by itself (below).
+- **`rotation_period`** (beside `mint+sign://generate`, in Transit or Key Vault): for example `90d`. The store rotates
+  the key by itself (below). Key Vault takes whole days, 7 at least. The other stores rotate no signing key, and a
+  key made outside is rotated by whoever made it: `422`.
 - **`use` speaks for the key** to every verifier that trusts it. Grant it to the role that signs and nobody else.
   Give it by no rule, and keep one key for one purpose.
 
@@ -183,8 +185,9 @@ The KEK in Transit (`keys.kind: vault`) stays the operator's to rotate ([Encrypt
   adds is listed, and signed with when named.
 - `public_keys` lists every `ENABLED` version. An ML-DSA key's public key is read as NIST's raw bytes and served as
   a SubjectPublicKeyInfo.
-- **Deleting the secret** schedules every version's destruction. The key ring's schedule applies, 24 hours at least,
-  and the key's name stays: Cloud KMS deletes no key.
+- **Deleting the secret** schedules every version's destruction. The key's own destroy schedule applies: the service
+  sets none when it makes a key, so it is Cloud KMS's default, **30 days**. The versions stay scheduled, unusable, for
+  that long, and the key's name stays: Cloud KMS deletes no key.
 
 ### Keys made outside
 
@@ -249,9 +252,9 @@ administrator.
 | Answer | When |
 | --- | --- |
 | `422 invalid_input` | a digest of the wrong size, input that is not base64, no key named where there are several, a key the secret does not list |
-| `403 mint_refused` | Transit refuses the service (its policy) |
-| `503 service_unavailable` | Transit does not answer |
-| `500 service_error` | the key does not serve: a signature that does not verify with the chosen key, a key record without the private half of a listed key |
+| `403 mint_refused` | the key's store refuses the service: Transit's policy, Key Vault's role, AWS's IAM policy, Cloud KMS's IAM |
+| `503 service_unavailable` | the key's store does not answer, or throttles the service |
+| `500 service_error` | the key does not serve: the store no longer has it (deleted, or pending deletion), a signature that does not verify with the chosen key, a key record without the private half of a listed key |
 | `429 rate_limited` | the caller signs too often (`mint.burst`, `mint.per_second`) |
 
 Every signature is an audit event. It carries the key's fingerprint (`key`) and the `algorithm`, and the input's

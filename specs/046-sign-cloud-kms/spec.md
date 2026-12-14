@@ -106,8 +106,10 @@ Nothing of 0.11.0 changes. `sealed` (the default) and `transit` keep their refer
     `roles/cloudkms.publicKeyViewer`, `cloudkms.cryptoKeys.create` and `cloudkms.cryptoKeyVersions.destroy`, as a
     custom role or the matching built-in ones.
   - Keys get random names, with `hsm` as the protection level.
-- **Delete**: every version's destruction is scheduled. The key ring's destroy schedule applies, at least 24 hours,
-  and the key's name stays (Cloud KMS never deletes keys). The docs say so.
+- **Delete**: every version's destruction is scheduled. The key's destroy schedule applies (corrected after the
+  release: a key's own, set at its creation and never changed; the service sets none, so Cloud KMS's default, 30
+  days; 24 hours is the least a key may be given), and the key's name stays (Cloud KMS never deletes keys). The docs
+  say so.
 - **Algorithms**:
   - RSA PKCS#1 v1.5 and PSS only as Cloud KMS has them: 2048, 3072 and 4096 with SHA-256, and 4096 with SHA-512.
     Every other RSA name is `422` here.
@@ -187,14 +189,18 @@ Nothing of 0.11.0 changes. `sealed` (the default) and `transit` keep their refer
 - **The API, per store**: attached keys within and outside the allowlist; made keys created, signed with and
   destroyed; a write not stored leaving no key; rotation where it applies and `422` where it does not; the
   failures.
-- **Live runs** against a real Key Vault, AWS KMS and Cloud KMS come last. Each needs the owner's go to create
-  resources (see the memory notes on cloud runs).
+- **Live runs** (`scripts/dev/sign_live.sh`, build tag `live`), each with the owner's go to create resources:
+  - Key Vault: 2026-12-12, before the release, with the documented custom role only - made keys (ECDSA, RSA-PSS,
+    RSA), the rotation policy, attached keys within and outside `sign_keys`, delete and purge;
+  - AWS KMS: after the release (the owner's call);
+  - Cloud KMS: not run.
 
 ## Decisions (the owner, 2026-12-12)
 
 - Azure: a vault given whole, no prefix; `hsm` a deployment setting.
 - AWS: the service's keys found by a tag (`tresor-sign`), the IAM policy conditioned on it.
-- AWS and Google erase no key at once (7 days pending, a destroy schedule of 24 hours at least): documented as the
-  stores' behaviour.
+- AWS and Google erase no key at once (7 days pending; Cloud KMS's destroy schedule, 30 days by default for the keys
+  the service makes, corrected after the release - the owner, 2026-12-14: the docs only, no change in the service):
+  documented as the stores' behaviour.
 - The rights to attached keys are the references' own allowlists (`material.*`).
 - One patch release, 0.11.1, with all three.
