@@ -192,7 +192,10 @@ Nothing of 0.11.0 changes. `sealed` (the default) and `transit` keep their refer
 - **Live runs** (`scripts/dev/sign_live.sh`, build tag `live`), each with the owner's go to create resources:
   - Key Vault: 2026-12-12, before the release, with the documented custom role only - made keys (ECDSA, RSA-PSS,
     RSA), the rotation policy, attached keys within and outside `sign_keys`, delete and purge;
-  - AWS KMS: after the release (the owner's call);
+  - AWS KMS: 2026-12-14, after the release (the owner's call), with the documented policy and a run's IAM user -
+    made keys (ECDSA P-256, RSA-PSS, Ed25519, ML-DSA-44, ML-DSA-65 past RAW's 4096 bytes by its external μ), each
+    tagged, Ed25519 past 4096 bytes the one `invalid_input`, `rotation_period` refused, a key attached by an alias, a
+    made key refused by its ARN and by an alias of it, the deletions pending;
   - Cloud KMS: not run.
 
 ## Decisions (the owner, 2026-12-12)

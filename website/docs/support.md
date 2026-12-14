@@ -43,6 +43,7 @@ above, not on a cloud, unless a row says so.
 | EKS | the chart (the Kubernetes store), IRSA, KMS (an encrypt key and an HMAC key), Secrets Manager, the maintenance jobs | 2026-10-14 |
 | ECS Fargate | the recipe: ALB, RDS PostgreSQL 16 by IAM, the commands' task | 2026-10-14 |
 | Azure Key Vault (signing) | keys the service made (ECDSA, RSA-PSS, RSA), their rotation policy, keys attached within and outside `sign_keys`, delete and purge; with the documented custom role only | 2026-12-12 (0.11.1) |
+| AWS KMS (signing) | keys the service made (ECDSA, RSA-PSS, Ed25519, ML-DSA-44 and -65, a large input by ML-DSA's external μ), each tagged; a key attached by an alias; the made keys refused by ARN and by alias; deletion pending; with the documented IAM policy only | 2026-12-14 (0.11.1) |
 
 ## The artifacts
 
