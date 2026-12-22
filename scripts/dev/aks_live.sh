@@ -10,13 +10,13 @@
 #
 # TRESOR_AKS_RG (tresor-server-aks), TRESOR_AKS_LOCATION (westeurope), TRESOR_AKS_VM (Standard_D2s_v6: a family
 # with quota), TRESOR_AKS_IMAGE (ghcr.io/hugr-lab/
-# tresor-server:v0.11.3; a branch's: a manual run of the Image workflow, :sha-<short>). The run's state (a kubeconfig, the CA, the issuer's key) is kept in the directory
+# tresor-server:v0.11.4; a branch's: a manual run of the Image workflow, :sha-<short>). The run's state (a kubeconfig, the CA, the issuer's key) is kept in the directory
 # tresor-aks-live under TRESOR_AKS_STATE (~/.cache) between up and check; down removes that directory only.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 rg="${TRESOR_AKS_RG:-tresor-server-aks}"
 location="${TRESOR_AKS_LOCATION:-westeurope}"
-image="${TRESOR_AKS_IMAGE:-ghcr.io/hugr-lab/tresor-server:v0.11.3}"
+image="${TRESOR_AKS_IMAGE:-ghcr.io/hugr-lab/tresor-server:v0.11.4}"
 work="${TRESOR_AKS_STATE:-$HOME/.cache}/tresor-aks-live"
 cluster=tresor-aks
 identity=tresor-aks-id

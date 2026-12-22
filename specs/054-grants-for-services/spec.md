@@ -1,6 +1,6 @@
 # Spec 054: delegation grants for a service's session
 
-- **Status**: draft (the code follows tresor's `protocol.md`)
+- **Status**: implemented (#150; released in 0.11.4)
 - **Date**: 2026-12-22
 - **Author**: the owner (asked for 2026-12-22; cut to the simplest form the same day)
 - **Asked by**: the duckdb-acl session, from hugr-platform spec 034, live on AKS with Entra and v0.11.3
