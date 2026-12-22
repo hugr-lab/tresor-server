@@ -504,7 +504,7 @@ func firstString(claims map[string]any, keys ...string) string {
 }
 
 // stringsAt reads a dotted path (realm_access.roles, resource_access.duckdb.roles, groups) as a list
-// of strings; anything of another shape is nothing.
+// of strings; a string is a list of one, anything of another shape is nothing.
 func stringsAt(claims map[string]any, dotted string) []string {
 	if dotted == "" {
 		return nil
@@ -519,6 +519,10 @@ func stringsAt(claims map[string]any, dotted string) []string {
 	}
 	var out []string
 	switch v := node.(type) {
+	case string: // a single value sent as itself: one name, never split (spec 053)
+		if v != "" {
+			out = append(out, v)
+		}
 	case []any: // a list of names (Keycloak, Entra)
 		for _, item := range v {
 			if s, ok := item.(string); ok && s != "" {
