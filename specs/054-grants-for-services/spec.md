@@ -22,8 +22,9 @@ such a service gets its grant already: the token the node exchanges has lost `cl
 - Refused as before: the actor's own token (`422 invalid_secret`).
 - The grant is a person's in every way: the subject's own rights, through the actor rule. A service that is an
   administrator manages through a node where the rule passes the verb (the owner, 2026-12-22).
-- Minting does not change: the IdP decides. Entra's On-Behalf-Of takes no application's token, so such a secret is
-  refused at its read; the grant and the other secrets work.
+- The IdP decides what is minted. Entra's On-Behalf-Of takes no application's token (`unauthorized_client`,
+  `AADSTS7000114`): that is `403 mint_refused` at the secret's read, no longer `503` as if the service's own client were
+  refused. The grant and the other secrets work.
 - **The protocol**, first (tresor #131, its spec 065): the subject token is a person's or a service's, never the actor's
   own.
 
@@ -46,8 +47,8 @@ No setting, route, schema or problem type changes.
 - An application's token, marked as one or with the mark lost in an exchange, gets a grant: its own secrets are read, the
   node's are not, and it writes only as an administrator through a node that may. The same with the `sessions` audience.
 - Refused: the actor's own token.
-- Live on Entra, by the duckdb-acl session: `load-etl` reads its secret through a node; an On-Behalf-Of secret comes out
-  as `mint_refused`, not `503`.
+- Live on AKS with Entra, by the duckdb-acl session (6e2197b): dbt as `load-etl` through a node, 14 runs of 14 (0 of 43 on
+  0.11.3); its own Azure container read as itself, by a rule. An On-Behalf-Of secret came out as `503`: fixed after.
 
 ## Alternatives considered
 
