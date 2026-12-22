@@ -194,50 +194,91 @@ func TestSessionsAssertion(t *testing.T) {
 	}
 }
 
-// a token for the nodes' doors never ends up in a secret: refused at the write, and when an IdP mints one anyway
-func TestSessionsAudienceNeverMinted(t *testing.T) {
-	f, _, _ := sessionsFixture(t)
+// the doors' secret (spec 052): a token for the nodes, minted for who reads it with their own login - by the issuer's
+// own client, from the token for this service - and never under a grant
+func TestSessionsAudienceMintedDirectlyOnly(t *testing.T) {
+	f, node, person := sessionsFixture(t)
 	for name, body := range map[string]string{
 		"token_exchange": `{"type":"http","provider":"token_exchange","params":{"audience":"duckdb-nodes"}}`,
 		"a generator":    `{"type":"http","provider":"config","params":{"bearer_token":"mint+exchange://duckdb-nodes"}}`,
-		"with a slash":   `{"type":"http","provider":"config","params":{"bearer_token":"mint+exchange://duckdb-nodes/"}}`,
-		"inside a text":  `{"type":"http","provider":"config","params":{"bearer_token":"x${exchange://duckdb-nodes}"}}`,
 	} {
-		if r := f.do("PUT", "/v1/secrets/m", f.admin, body); r.status != 422 {
-			t.Errorf("%s: %d %s", name, r.status, r.brief())
-		}
+		t.Run(name, func(t *testing.T) {
+			if r := f.do("PUT", "/v1/secrets/door", f.admin, body); r.status/100 != 2 {
+				t.Fatalf("the write: %d %s", r.status, r.brief())
+			}
+			f.do("PUT", "/v1/secrets/door/grants/a", f.admin, `{"principal":"role:analysts","verbs":["use"]}`)
+			r := f.do("GET", "/v1/secrets/door", f.alice, "")
+			var got struct{ Params map[string]any }
+			if err := json.Unmarshal(r.body, &got); err != nil || r.status != 200 {
+				t.Fatalf("directly: %d %s", r.status, r.brief())
+			}
+			token, _ := got.Params["bearer_token"].(string)
+			if c := claimsOf(t, token); c["sub"] != "alice-id" || c["aud"] != testidp.SessionsClient ||
+				c["azp"] != testidp.ExchangeClient {
+				t.Fatalf("the user's token for the nodes: %v", c)
+			}
+			for whose, subject := range map[string]string{"a token of the service's audience": f.alice, "of the sessions audience": person} {
+				asked := f.idp.OBOs
+				g, _ := f.grantFor(node, subject)
+				if g == "" || f.idp.OBOs != asked+1 { // echo's only
+					t.Fatalf("a grant from %s: %d exchanges", whose, f.idp.OBOs-asked)
+				}
+				if r := f.do("GET", "/v1/secrets/door", node, "", "Delegation", g); r.status != 403 ||
+					r.problemType(t) != "mint_refused" || f.idp.OBOs != asked+1 {
+					t.Errorf("under a grant from %s: %d %s", whose, r.status, r.brief())
+				}
+			}
+		})
 	}
-	// the audience asked beside the nodes' one: the scope decides at Entra
-	token := &mint.Token{Access: f.idp.Token(t, testidp.Claims{"sub": "alice-id", "aud": []string{"echo-api", testidp.SessionsClient}})}
-	if err := f.srv.checkMinted(token, "echo-api"); err == nil || !strings.Contains(err.Error(), "meant for this service") {
-		t.Fatalf("a minted token for the sessions audience: %v", err)
+	if r := f.do("GET", "/v1/secrets/door", person, ""); r.status != 401 {
+		t.Errorf("a token for the nodes gets no other one: %d", r.status)
 	}
 }
 
-// a secret written before its audience became the sessions audience: refused, with the token a grant already holds
+// the service's own audience is never minted, sessions or not; nor a sessions audience nobody asked for
+func TestSessionsAudienceNotAsked(t *testing.T) {
+	f, _, _ := sessionsFixture(t)
+	for _, aud := range []string{"duckdb-secrets", "duckdb-secrets/"} {
+		body := `{"type":"http","provider":"config","params":{"bearer_token":"mint+exchange://` + aud + `"}}`
+		if r := f.do("PUT", "/v1/secrets/m", f.admin, body); r.status != 422 {
+			t.Errorf("%s: %d %s", aud, r.status, r.brief())
+		}
+	}
+	for _, c := range []struct {
+		asked  string
+		auds   []string
+		reason string
+	}{
+		{"echo-api", []string{"echo-api", testidp.SessionsClient}, "meant for a sessions audience too"},
+		{testidp.SessionsClient, []string{testidp.SessionsClient, "duckdb-secrets"}, "meant for this service"},
+		{testidp.SessionsClient, []string{testidp.SessionsClient}, ""},
+	} {
+		token := &mint.Token{Access: f.idp.Token(t, testidp.Claims{"sub": "alice-id", "aud": c.auds})}
+		if err := f.srv.checkMinted(token, c.asked); (err == nil) != (c.reason == "") ||
+			(err != nil && !strings.Contains(err.Error(), c.reason)) {
+			t.Errorf("%v for %s: %v", c.auds, c.asked, err)
+		}
+	}
+}
+
+// a secret written before its audience became the sessions audience: refused under a grant, with the token the grant
+// already holds; read directly as before
 func TestSessionsAudienceOfAnOlderSecret(t *testing.T) {
 	f, node, _ := sessionsFixture(t)
 	g, _ := f.grantFor(node, f.alice)
-	for name, read := range map[string]func() reply{
-		"under a grant": func() reply { return f.do("GET", "/v1/secrets/echo", node, "", "Delegation", g) },
-		"directly":      func() reply { return f.do("GET", "/v1/secrets/echo", f.alice, "") },
-	} {
-		if r := read(); r.status != 200 {
-			t.Fatalf("%s, before: %d %s", name, r.status, r.brief())
-		}
+	if r := f.do("GET", "/v1/secrets/echo", node, "", "Delegation", g); r.status != 200 {
+		t.Fatalf("under a grant, before: %d %s", r.status, r.brief())
 	}
 	f.srv.cfg.Issuers[0].Sessions.Audience = "echo-api"
 	asked := f.idp.OBOs
-	for name, r := range map[string]reply{
-		"under a grant": f.do("GET", "/v1/secrets/echo", node, "", "Delegation", g),
-		"directly":      f.do("GET", "/v1/secrets/echo", f.alice, ""),
-	} {
-		if r.status != 403 || r.problemType(t) != "mint_refused" {
-			t.Errorf("%s: %d %s", name, r.status, r.brief())
-		}
+	if r := f.do("GET", "/v1/secrets/echo", node, "", "Delegation", g); r.status != 403 || r.problemType(t) != "mint_refused" {
+		t.Errorf("under a grant: %d %s", r.status, r.brief())
 	}
 	if g, _ := f.grantFor(node, f.alice); g == "" || f.idp.OBOs != asked {
 		t.Fatalf("a new grant asks the IdP for nothing: %d exchanges", f.idp.OBOs-asked)
+	}
+	if r := f.do("GET", "/v1/secrets/echo", f.alice, ""); r.status != 200 {
+		t.Errorf("directly: %d %s", r.status, r.brief())
 	}
 }
 
@@ -337,4 +378,88 @@ func TestSessionsInAdminService(t *testing.T) {
 	if d := f.do("GET", "/.well-known/duckdb-secrets", "", ""); strings.Contains(string(d.body), testidp.SessionsClient) {
 		t.Fatal("discovery names the sessions audience")
 	}
+}
+
+// a workload identity's token as the assertion (spec 052, seen on AKS): the log says what to do, the reader only that
+// it is the service's own client; nothing is kept in the grant
+func TestSessionsClientHint(t *testing.T) {
+	f, node, person := sessionsFixture(t)
+	f.idp.ClientError = "AADSTS700231: Token obtained using a federated identity credential may not be used. Trace ID: t-9"
+	g, _ := f.grantFor(node, person)
+	r := f.do("GET", "/v1/secrets/echo", node, "", "Delegation", g)
+	if r.status != 503 || strings.Contains(string(r.body), "AADSTS") {
+		t.Fatalf("the reader: %d %s", r.status, r.brief())
+	}
+	if logs := f.logs.String(); !strings.Contains(logs, "client_auth: file") || strings.Contains(logs, "t-9") {
+		t.Fatalf("the hint: %s", logs)
+	}
+	f.idp.ClientError = ""
+	if r := f.do("GET", "/v1/secrets/echo", node, "", "Delegation", g); r.status != 200 {
+		t.Fatalf("put right: %d %s", r.status, r.brief())
+	}
+}
+
+// a secret written before its audience became the service's own: refused at the read, asking the IdP for nothing
+func TestOwnAudienceOfAnOlderSecret(t *testing.T) {
+	f, node, _ := sessionsFixture(t)
+	g, _ := f.grantFor(node, f.alice)
+	f.srv.cfg.Issuers = append(f.srv.cfg.Issuers, config.Issuer{Issuer: "https://other.example", Audience: "echo-api"})
+	asked := f.idp.OBOs
+	for name, r := range map[string]reply{
+		"under a grant": f.do("GET", "/v1/secrets/echo", node, "", "Delegation", g),
+		"directly":      f.do("GET", "/v1/secrets/echo", f.alice, ""),
+	} {
+		if r.status != 403 || r.problemType(t) != "mint_refused" || !strings.Contains(string(r.body), "this service's own") {
+			t.Errorf("%s: %d %s", name, r.status, r.brief())
+		}
+	}
+	if f.idp.OBOs != asked {
+		t.Errorf("%d exchanges", f.idp.OBOs-asked)
+	}
+}
+
+// a token a grant holds that names the sessions audience beside its own, stored before `sessions` was set: not served,
+// renewed instead
+func TestGrantHoldsAWiderToken(t *testing.T) {
+	f, node, _ := sessionsFixture(t)
+	g, _ := f.grantFor(node, f.alice)
+	wide := &mint.Token{Access: f.idp.Token(t, testidp.Claims{"sub": "alice-id",
+		"aud": []string{"echo-api", testidp.SessionsClient}}), Expiry: time.Now().Add(time.Hour)}
+	tokens := &heldToken{DelegationStore: f.srv.store.Delegations(), token: wide}
+	f.srv.store = &heldStore{Store: f.srv.store, d: tokens}
+	bearer, _, r := f.mintedMaterial(node, "Delegation", g)
+	if bearer == wide.Access || r.status == 200 && claimsOf(t, bearer)["aud"] != "echo-api" {
+		t.Fatalf("the wider token was served: %d", r.status)
+	}
+	if r.status != 200 || f.idp.Refreshed != 1 {
+		t.Fatalf("renewed: %d %s, %d refreshes", r.status, r.brief(), f.idp.Refreshed)
+	}
+}
+
+type heldStore struct {
+	state.Store
+	d *heldToken
+}
+
+func (s *heldStore) Delegations() state.DelegationStore { return s.d }
+
+// heldToken gives a grant's token another access token, with the refresh token it has
+type heldToken struct {
+	state.DelegationStore
+	token *mint.Token
+}
+
+func (d *heldToken) Token(ctx context.Context, idHash []byte, key string) (*state.MintedToken, error) {
+	t, err := d.DelegationStore.Token(ctx, idHash, key)
+	if err != nil || t.Token == nil {
+		return t, err
+	}
+	var held mint.Token
+	if err := json.Unmarshal(t.Token, &held); err != nil {
+		return t, err
+	}
+	held.Access, held.Expiry = d.token.Access, d.token.Expiry
+	out := *t
+	out.Token, err = json.Marshal(held)
+	return &out, err
 }

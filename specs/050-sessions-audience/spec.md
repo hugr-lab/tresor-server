@@ -69,7 +69,8 @@ renewals. The assertion source and the readiness check are made per client (`exc
 which of the two).
 
 The audience of what is minted (`checkMinted`, and the check at a secret's write) is neither the service's own nor any
-`sessions.audience`: a token for the nodes' doors must not end up in a secret.
+`sessions.audience`: a token for the nodes' doors must not end up in a secret. (Changed by spec 052: minted for who
+reads directly.)
 A secret written before its audience became `sessions.audience` is refused at the read (`403 mint_refused`), whatever a
 grant or the cache still holds for it.
 

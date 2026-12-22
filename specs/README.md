@@ -65,3 +65,4 @@ Research lives in the local, gitignored `design/` folder.
 | [049](049-images-on-tags/spec.md) | images from release tags and from manual runs (`:sha-<short>`, for tests); none from main, no `:edge` | implemented |
 | [050](050-sessions-audience/spec.md) | a user's own token, brought by a node: `sessions`, a second audience for a delegation's subject token, with its own exchange client (Entra) | implemented |
 | [051](051-renewed-token-refused/spec.md) | a renewed token for the wrong audience: `403 mint_refused` with the reason, not `503`; the grant renews once the IdP is put right | implemented |
+| [052](052-doors-secret/spec.md) | a token for the `sessions` audience is minted at a direct read (the secret people sign in to the nodes with), never under a grant; on AKS `client_auth: file` | accepted |

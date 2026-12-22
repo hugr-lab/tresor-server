@@ -1059,8 +1059,9 @@ func TestSessions(t *testing.T) {
 	if err != nil || cfg.Issuers[0].Sessions.Exchange.Grant != "on_behalf_of" || cfg.Issuers[0].Exchange != nil {
 		t.Fatalf("sessions: %v", err)
 	}
-	if !cfg.OwnAudience("nodes/") || !cfg.OwnAudience("duckdb-secrets") || cfg.OwnAudience("other") {
-		t.Fatal("the service's own audiences")
+	if cfg.OwnAudience("nodes") || !cfg.OwnAudience("duckdb-secrets/") || cfg.OwnAudience("other") ||
+		!cfg.SessionsAudience("nodes/") || cfg.SessionsAudience("duckdb-secrets") || cfg.SessionsAudience("other") {
+		t.Fatal("the service's own audience, and its sessions audience")
 	}
 	if _, err := Parse([]byte(issuer("{audience: nodes}"))); err != nil {
 		t.Fatalf("with no exchange: %v", err)

@@ -1081,15 +1081,18 @@ func SameAudience(a, b string) bool {
 	return strings.TrimSuffix(a, "/") == strings.TrimSuffix(b, "/")
 }
 
-// OwnAudience says whether an audience is one whose tokens this service takes: an issuer's, or its sessions
-// audience. Nothing is ever minted for one.
+// OwnAudience says whether an audience is an issuer's: a token for it is a login to this service. Nothing is ever
+// minted for one.
 func (c *Config) OwnAudience(audience string) bool {
-	for _, is := range c.Issuers {
-		if SameAudience(audience, is.Audience) || (is.Sessions != nil && SameAudience(audience, is.Sessions.Audience)) {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(c.Issuers, func(is Issuer) bool { return SameAudience(audience, is.Audience) })
+}
+
+// SessionsAudience says whether an audience is an issuer's sessions audience (spec 050): a token for it is minted for
+// who reads directly, never under a delegation grant (spec 052).
+func (c *Config) SessionsAudience(audience string) bool {
+	return slices.ContainsFunc(c.Issuers, func(is Issuer) bool {
+		return is.Sessions != nil && SameAudience(audience, is.Sessions.Audience)
+	})
 }
 
 // ExchangeClient names the service's client at an issuer; its secret comes from the environment, never
