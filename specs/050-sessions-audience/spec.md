@@ -70,6 +70,8 @@ which of the two).
 
 The audience of what is minted (`checkMinted`, and the check at a secret's write) is neither the service's own nor any
 `sessions.audience`: a token for the nodes' doors must not end up in a secret.
+A secret written before its audience became `sessions.audience` is refused at the read (`403 mint_refused`), whatever a
+grant or the cache still holds for it.
 
 The asked audience is compared with the minted token's `aud` with one trailing `/` ignored on both. Entra answered
 `https://storage.azure.com` for `https://storage.azure.com/.default`; `generated.md`'s example names the audience with
