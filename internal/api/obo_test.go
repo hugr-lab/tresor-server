@@ -67,9 +67,30 @@ func TestMintedOnBehalfOf(t *testing.T) {
 		f.srv.now = time.Now
 	}
 
-	// an app's token: OBO is for users - a refusal (403), not an outage
-	if r := f.do("GET", "/v1/secrets/echo", node, ""); r.status != 403 || !strings.Contains(string(r.body), "AADSTS50000") {
-		t.Fatalf("an app's token: %d %s", r.status, r.body)
+	// an app's token: OBO is for users - a refusal (403), not the service's own client refused (503). The same under
+	// a grant for an application (spec 054), whose other secrets are served
+	appRefused := func(what string, r reply) {
+		t.Helper()
+		if r.status != 403 || r.problemType(t) != "mint_refused" || !strings.Contains(string(r.body), "AADSTS7000114") ||
+			!strings.Contains(string(r.body), "never an application's") || strings.Contains(string(r.body), "Trace ID") {
+			t.Fatalf("%s: %d %s", what, r.status, r.body)
+		}
+	}
+	appRefused("an app's token", f.do("GET", "/v1/secrets/echo", node, ""))
+	f.do("PUT", "/v1/secrets/fixed", f.admin, s3Secret)
+	f.do("PUT", "/v1/secrets/fixed/grants/a", f.admin, `{"principal":"role:analysts","verbs":["use"]}`)
+	g, r = f.grantFor(node, f.idp.Service(t, "duckdb-secrets", "job", "analysts"))
+	if g == "" {
+		t.Fatalf("a grant for an application: %d %s", r.status, r.body)
+	}
+	for range 2 {
+		appRefused("an application's grant", f.do("GET", "/v1/secrets/echo", node, "", "Delegation", g))
+	}
+	if r := f.do("GET", "/v1/secrets/fixed", node, "", "Delegation", g); r.status != 200 {
+		t.Fatalf("the application's other secret: %d %s", r.status, r.body)
+	}
+	if strings.Contains(f.logs.String(), "refused the service's own client") {
+		t.Fatal("an application's token logged as the service's client refused")
 	}
 
 	// Entra's refusal: its code, never its message (names, trace ids); a 403 for the caller

@@ -194,6 +194,10 @@ dynamic:
 
 - **`destinations`**: a rule's login scope must be within them - where the credentials may go. A rule calls
   nothing; without this bound an administrator could send a database token anywhere.
+- **An app registration** works as a rule's `azure` identity too (`azure.identity: workload`; seen live on AKS): its
+  `client_id`, a federated credential on it for the service's own ServiceAccount, and its data role on the storage. So
+  an ETL application reads as itself, with no key. A new credential takes a minute or more to work: until then Entra
+  answers `AADSTS70025`, a read `503`.
 - **The service's own identity** (azure with no `client_id`, gcp with no `service_account`) never mints a scope
   that opens its KEK or its secrets (`https://vault.azure.net/.default`, Managed HSM, `cloud-platform`,
   `cloudkms`): give a rule an identity of its own.
