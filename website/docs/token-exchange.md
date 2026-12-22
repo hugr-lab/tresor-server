@@ -101,6 +101,7 @@ second audience, with its own client (spec 050):
 issuers:
   - issuer: https://login.microsoftonline.com/<tenant>/v2.0
     audience: <the service's API client id>
+    service: {claim: <what marks an application's token>, client_claim: azp}   # see below
     sessions:
       audience: <the nodes' API client id>
       exchange: {client_id: <the nodes' API client id>, client_auth: azure, grant: on_behalf_of}
@@ -114,6 +115,12 @@ azure: {identity: workload}
   client ever stands in for the other.
 - **In Entra**: the nodes' app registration gets the federated credential of the kind *Managed identity* naming the
   service's identity, and the downstream API's delegated permission with consent (the steps above, on that app).
+- **The `service` rule must tell applications from people in both audiences' tokens.** It is how a node is known as a
+  server (without it: `403 actor_not_allowed`), and how an application's token is refused as a subject token. An
+  application's token that carries no marker is taken for a person's, and reads what its roles are granted. In Entra
+  the marker `idtyp` is an optional claim, set per app registration: add it to the nodes' app as well as the
+  service's, and look at a real token of each before relying on it. A claim that people's tokens carry too (`azp`)
+  is no marker.
 - **Only a subject token**: as a bearer, a token of this audience is `401` on every route. Nothing is minted for this
   audience, and a secret that names it is refused.
 - **What the service then holds**: a user's token for the nodes, sealed in the grant until it expires, sent only to
@@ -123,8 +130,14 @@ azure: {identity: workload}
   passes on.
 - **Grant to roles and groups, not to a `subject:`**: Entra's `sub` differs per application, so a person through a
   node and the same person logged in here are two subjects.
-- **Conditional Access** that asks for more than the user's login had is a refusal (`interaction_required`): a node
-  cannot ask the user.
+- **Revoking a person's grants**: for the same reason `DELETE /v1/delegations` by that person, or by an administrator
+  with the subject of their direct login, does not reach the grants made through a node (`revoked: 0`). Take the
+  subject from the audit of the grant's exchange, or revoke by `actor`.
+- **Turning it on, and going back**: set `sessions` once every replica runs a version that has it. Before going back
+  to an older version, remove `sessions` and revoke the nodes' grants: the older version would exchange their tokens
+  with `exchange`, and keep the refusal in the grant.
+- **Conditional Access** that asks for more than the user's login had is a refusal: a node cannot ask the user. (Not
+  checked live.)
 
 ### Entra with a certificate (`keyvault`)
 

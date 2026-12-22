@@ -214,6 +214,33 @@ func TestSessionsAudienceNeverMinted(t *testing.T) {
 	}
 }
 
+// a secret written before its audience became the sessions audience: refused, with the token a grant already holds
+func TestSessionsAudienceOfAnOlderSecret(t *testing.T) {
+	f, node, _ := sessionsFixture(t)
+	g, _ := f.grantFor(node, f.alice)
+	for name, read := range map[string]func() reply{
+		"under a grant": func() reply { return f.do("GET", "/v1/secrets/echo", node, "", "Delegation", g) },
+		"directly":      func() reply { return f.do("GET", "/v1/secrets/echo", f.alice, "") },
+	} {
+		if r := read(); r.status != 200 {
+			t.Fatalf("%s, before: %d %s", name, r.status, r.brief())
+		}
+	}
+	f.srv.cfg.Issuers[0].Sessions.Audience = "echo-api"
+	asked := f.idp.OBOs
+	for name, r := range map[string]reply{
+		"under a grant": f.do("GET", "/v1/secrets/echo", node, "", "Delegation", g),
+		"directly":      f.do("GET", "/v1/secrets/echo", f.alice, ""),
+	} {
+		if r.status != 403 || r.problemType(t) != "mint_refused" {
+			t.Errorf("%s: %d %s", name, r.status, r.brief())
+		}
+	}
+	if g, _ := f.grantFor(node, f.alice); g == "" || f.idp.OBOs != asked {
+		t.Fatalf("a new grant asks the IdP for nothing: %d exchanges", f.idp.OBOs-asked)
+	}
+}
+
 // Entra names https://storage.azure.com with no slash, whatever was asked
 func TestMintedAudienceTrailingSlash(t *testing.T) {
 	f := newFixture(t, "")

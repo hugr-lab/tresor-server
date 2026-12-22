@@ -6,6 +6,7 @@ import (
 
 	"github.com/hugr-lab/tresor-server/internal/api"
 	"github.com/hugr-lab/tresor-server/internal/config"
+	"github.com/hugr-lab/tresor-server/internal/mint"
 )
 
 // spec 050: a login and a readiness check per client - the issuer's own and its sessions audience's
@@ -22,10 +23,13 @@ func TestExchangeAuthPerClient(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, k := range []api.ExchangeKey{{Issuer: config.IssuerKey("https://a.example")},
-		{Issuer: config.IssuerKey("https://a.example"), Sessions: true}, {Issuer: config.IssuerKey("https://b.example"), Sessions: true}} {
-		if auths[k] == nil {
-			t.Errorf("no login for %+v", k)
+	for k, want := range map[api.ExchangeKey]string{
+		{Issuer: config.IssuerKey("https://a.example")}:                 "own",
+		{Issuer: config.IssuerKey("https://a.example"), Sessions: true}: "nodes",
+		{Issuer: config.IssuerKey("https://b.example"), Sessions: true}: "nodes",
+	} {
+		if a, ok := auths[k].(mint.AssertionAuth); !ok || a.ID != want {
+			t.Errorf("%+v logs in as %q, not %q", k, a.ID, want)
 		}
 	}
 	names := map[string]bool{}

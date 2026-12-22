@@ -357,7 +357,7 @@ func (s *Server) mintAtGrant(ctx context.Context, user *auth.Caller, subject str
 	gens []*generator) map[string]mintResult {
 	targets := map[string][2]string{}
 	for _, gen := range gens {
-		if gen.kind == "exchange" {
+		if gen.kind == "exchange" && !s.cfg.OwnAudience(gen.audience) { // its read is refused (mintedToken)
 			targets[mintKey(gen.audience, gen.scope)] = [2]string{gen.audience, gen.scope}
 		}
 	}
@@ -423,6 +423,11 @@ func isRefusal(err error) bool {
 // mintedToken is a token for the audience and scope, for this request's caller (under a grant, the grant's
 // user), or the problem.
 func (s *Server) mintedToken(r *http.Request, c *auth.Caller, audience, scope string) (*mint.Token, *mintProblem) {
+	if s.cfg.OwnAudience(audience) {
+		// refused at the write; a secret written before the audience became the service's (sessions, spec 050) is
+		// refused here, with whatever a grant or the cache still holds for it
+		return nil, refusedMint("the secret's audience is this service's own (or its sessions audience): never minted")
+	}
 	key := mintKey(audience, scope)
 	now := s.now()
 	fresh := func(t *mint.Token) bool { return t != nil && t.Expiry.Sub(now) > mintMargin }
