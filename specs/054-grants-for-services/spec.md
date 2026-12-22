@@ -46,6 +46,10 @@ a service. Whether it is a service is not asked.
 Today a rule by role matches only a caller with a `client:` principal. It stays so for the actor (1): a person who holds
 the role never acts for users. Only the question about the subject (4) drops that condition.
 
+A rule's `issuer` is matched against the issuer of the **subject's** token, never the actor's: a role is only what its
+own issuer says it is. A node may sign in here by one issuer (the cluster's) and be the subject by another (the IdP's).
+Then 3 does not match, and 4 refuses it only if a rule names it, or its role, at the subject token's issuer.
+
 ### What the grant gives
 
 As for a person: the subject's own principals, `use` where the actor rule passes it, management only where the subject is
@@ -78,7 +82,8 @@ Sessions work with it unchanged, but its audit misleads: an unknown `403` type i
 ### The docs
 
 - `policy.actors`: on an IdP whose exchanged tokens lose the service's mark (Keycloak), **name the servers by a role**
-  that only they hold, not by `client:`. hugr-platform does (`hugr_node`).
+  that only they hold, not by `client:`. hugr-platform does (`hugr_node`). Where servers have tokens of two issuers, a
+  rule for each.
 - Upgrading: grants are now made for services; see below for who loses one.
 
 No setting or schema changes.
@@ -94,6 +99,9 @@ No setting or schema changes.
   a name, not a right.
 - **Who loses a grant.** A person who holds a role an actor rule names got one, and no longer does. Such a role is for
   servers only (spec 031).
+- **A node's session on another platform's node** (federation, hugr-platform spec 014), where both use this service and
+  the nodes hold the actor role: on Keycloak it gets a grant today, and no longer will. The node it opens a session on
+  must not use its secrets. The session itself is expected to open, with no secrets of its own; to be checked live.
 - **Versions.** An older service answers `422` as before. An older extension reads `403` as a refusal.
 
 ## Testing
@@ -102,11 +110,13 @@ No setting or schema changes.
   another role's not, the server's not.
 - Refused with `subject_not_allowed`: the actor's own token; another actor's, by `client:`, by role, and by role with the
   mark lost. The same with the `sessions` audience.
+- Actor and subject under different issuers, the same node: refused by a rule at the subject's issuer; a role of the
+  same name from an issuer no rule names is not an actor's.
 - A person and a service with no actor role still get theirs; a caller who may not act is still `actor_not_allowed`.
 - A refused exchange leaves the grant and the fixed secrets usable.
 - On a real Keycloak, tokens exchanged by the node: a service's gets a grant, another node's is refused by its role.
 - tresor's conformance suite.
-- Live on Entra, by the duckdb-acl session: `load-etl` reads its secret through a node; what Entra answers to an
+- Live, by the duckdb-acl session: a federated session whose grant is refused. On Entra: `load-etl` reads its secret through a node; what Entra answers to an
   On-Behalf-Of with an application's token, and that it comes out as `mint_refused`, not `503`.
 
 ## Alternatives considered
@@ -121,4 +131,4 @@ No setting or schema changes.
 ## Open questions
 
 - Should a service that is an administrator manage through a node? Proposed: yes, as a person does; the actor rule
-  already bounds it.
+  already bounds it. The duckdb-acl session agrees; the owner decides.
