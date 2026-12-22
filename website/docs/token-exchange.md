@@ -136,6 +136,10 @@ azure: {identity: workload}
 - **Turning it on, and going back**: set `sessions` once every replica runs a version that has it. Before going back
   to an older version, remove `sessions` and revoke the nodes' grants: the older version would exchange their tokens
   with `exchange`, and keep the refusal in the grant.
+- **On Keycloak**, the client of `sessions.exchange` must not itself carry this service's audience (an audience mapper,
+  as the nodes' login client has): use a client of its own. Keycloak drops the narrowed audience at a refresh, the
+  renewed token is then for this service too, and it is refused: the mint at the grant works, and later reads answer
+  `503`, "the identity provider did not renew the token", with the reason in the log.
 - **Conditional Access** that asks for more than the user's login had is a refusal: a node cannot ask the user. (Not
   checked live.)
 
