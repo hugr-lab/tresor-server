@@ -67,4 +67,4 @@ Research lives in the local, gitignored `design/` folder.
 | [051](051-renewed-token-refused/spec.md) | a renewed token for the wrong audience: `403 mint_refused` with the reason, not `503`; the grant renews once the IdP is put right | implemented |
 | [052](052-doors-secret/spec.md) | a token for the `sessions` audience is minted at a direct read (the secret people sign in to the nodes with), never under a grant; on AKS `client_auth: file` | implemented |
 | [053](053-claim-as-a-string/spec.md) | a roles or groups claim that is a plain string is one name, whole | accepted |
-| [054](054-grants-for-services/spec.md) | a delegation grant for a service's session, as for a person's; never for a subject that may itself act for users, told by its role too | draft |
+| [054](054-grants-for-services/spec.md) | a delegation grant for a service's session, as for a person's | draft |
