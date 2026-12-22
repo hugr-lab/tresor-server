@@ -398,3 +398,68 @@ func TestSessionsClientHint(t *testing.T) {
 		t.Fatalf("put right: %d %s", r.status, r.brief())
 	}
 }
+
+// a secret written before its audience became the service's own: refused at the read, asking the IdP for nothing
+func TestOwnAudienceOfAnOlderSecret(t *testing.T) {
+	f, node, _ := sessionsFixture(t)
+	g, _ := f.grantFor(node, f.alice)
+	f.srv.cfg.Issuers = append(f.srv.cfg.Issuers, config.Issuer{Issuer: "https://other.example", Audience: "echo-api"})
+	asked := f.idp.OBOs
+	for name, r := range map[string]reply{
+		"under a grant": f.do("GET", "/v1/secrets/echo", node, "", "Delegation", g),
+		"directly":      f.do("GET", "/v1/secrets/echo", f.alice, ""),
+	} {
+		if r.status != 403 || r.problemType(t) != "mint_refused" || !strings.Contains(string(r.body), "this service's own") {
+			t.Errorf("%s: %d %s", name, r.status, r.brief())
+		}
+	}
+	if f.idp.OBOs != asked {
+		t.Errorf("%d exchanges", f.idp.OBOs-asked)
+	}
+}
+
+// a token a grant holds that names the sessions audience beside its own, stored before `sessions` was set: not served,
+// renewed instead
+func TestGrantHoldsAWiderToken(t *testing.T) {
+	f, node, _ := sessionsFixture(t)
+	g, _ := f.grantFor(node, f.alice)
+	wide := &mint.Token{Access: f.idp.Token(t, testidp.Claims{"sub": "alice-id",
+		"aud": []string{"echo-api", testidp.SessionsClient}}), Expiry: time.Now().Add(time.Hour)}
+	tokens := &heldToken{DelegationStore: f.srv.store.Delegations(), token: wide}
+	f.srv.store = &heldStore{Store: f.srv.store, d: tokens}
+	bearer, _, r := f.mintedMaterial(node, "Delegation", g)
+	if bearer == wide.Access || r.status == 200 && claimsOf(t, bearer)["aud"] != "echo-api" {
+		t.Fatalf("the wider token was served: %d", r.status)
+	}
+	if r.status != 200 || f.idp.Refreshed != 1 {
+		t.Fatalf("renewed: %d %s, %d refreshes", r.status, r.brief(), f.idp.Refreshed)
+	}
+}
+
+type heldStore struct {
+	state.Store
+	d *heldToken
+}
+
+func (s *heldStore) Delegations() state.DelegationStore { return s.d }
+
+// heldToken gives a grant's token another access token, with the refresh token it has
+type heldToken struct {
+	state.DelegationStore
+	token *mint.Token
+}
+
+func (d *heldToken) Token(ctx context.Context, idHash []byte, key string) (*state.MintedToken, error) {
+	t, err := d.DelegationStore.Token(ctx, idHash, key)
+	if err != nil || t.Token == nil {
+		return t, err
+	}
+	var held mint.Token
+	if err := json.Unmarshal(t.Token, &held); err != nil {
+		return t, err
+	}
+	held.Access, held.Expiry = d.token.Access, d.token.Expiry
+	out := *t
+	out.Token, err = json.Marshal(held)
+	return &out, err
+}

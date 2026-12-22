@@ -154,9 +154,17 @@ issuers:
   is no marker.
 - **Only a subject token**: as a bearer, a token of this audience is `401` on every route.
 - **A secret may mint for this audience** (since 0.11.3): the one people sign in to the nodes with. It is served to who
-  reads it directly, with their own token; under a delegation grant it is `403 mint_refused`, so that a server cannot
-  get itself new tokens to sign in as its users. Keep such a secret's scope to the nodes' own addresses: whoever
-  receives the token can use it at the nodes as that person.
+  reads it directly, with their own token for this service; under a delegation grant it is `403 mint_refused`.
+  - The direct read exchanges by the issuer's `exchange`, not by `sessions.exchange`: set both. In Entra the service's
+    app registration then needs the nodes' API's delegated permission, with consent.
+  - So a server that brings `sessions` tokens cannot get itself new ones to sign in as its users. One that holds a
+    user's token for **this service** (it exchanged one itself, as on Keycloak) can read as that user, this secret
+    included, while the token lives.
+  - Keep such a secret's scope to the nodes' own addresses: whoever receives the token can use it at the nodes as that
+    person.
+  - Audiences are compared as written, one trailing `/` aside. Where the nodes accept another name of their API too (an
+    application ID URI beside the client id), a secret for that name is not recognised as one for them; and an opaque
+    token's audience cannot be checked. Administrators write such secrets: do not.
 - **What the service then holds**: a user's token for the nodes, sealed in the grant until it expires, sent only to
   the issuer's token endpoint. Whoever controls the service could present it to a node.
 - **Roles come from that token**: people need their app roles on the nodes' API. A role of that API that is also an
