@@ -5,7 +5,7 @@
 #
 #   scripts/ci/tresor_checkout.sh <dir> [--submodules]    # --submodules: to build it (duckdb, ...)
 set -euo pipefail
-TRESOR_COMMIT=823ef8428e025c0495b08b2910beb098db5e0678 # tresor main after its specs/063 (#129: a session's own token as the subject token; the conformance suite as at specs/057)
+TRESOR_COMMIT=21558e0ef16fcfe2d5167589c9c75806cc6d7bb3 # tresor main after its specs/065 (#131: an application as a delegation grant's subject)
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 dest="${1:?usage: tresor_checkout.sh <dir> [--submodules]}"
 
