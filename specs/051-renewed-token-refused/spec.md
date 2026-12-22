@@ -1,6 +1,6 @@
 # Spec 051: a renewed token for the wrong audience is a refusal, not an outage
 
-- **Status**: accepted
+- **Status**: implemented (#144; released in 0.11.2)
 - **Date**: 2026-12-22
 - **Author**: the owner (accepted 2026-12-22)
 

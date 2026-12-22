@@ -57,7 +57,7 @@ Parameters:
 | `admins` | - | `TRESOR_POLICY__ADMINS`: who manages secrets (YAML list of principals) |
 | `actors` | `[]` | `TRESOR_POLICY__ACTORS`: the servers that act for users (delegation grants) |
 | `materialAllow` | this vault, names `duckdb-*` | `TRESOR_MATERIAL__AZKV__ALLOW`: where references may read |
-| `image` | `ghcr.io/hugr-lab/tresor-server:v0.11.1` | a release tag; its digest pinned in production |
+| `image` | `ghcr.io/hugr-lab/tresor-server:v0.11.2` | a release tag; its digest pinned in production |
 | `minReplicas`, `maxReplicas` | 2, 3 | |
 
 ## For production

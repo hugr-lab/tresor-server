@@ -1,6 +1,6 @@
 # Spec 050: a user's own token, brought by a node (Entra)
 
-- **Status**: accepted (the owner, 2026-12-22), not implemented
+- **Status**: implemented (#143; accepted by the owner 2026-12-22; released in 0.11.2)
 - **Date**: 2026-12-22
 - **Author**: hugr lab
 - **Asked by**: users' access to Azure storage from duckdb-acl's user context (`read_parquet('abfss://…')` under a grant
