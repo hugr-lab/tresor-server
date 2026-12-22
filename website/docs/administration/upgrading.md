@@ -391,6 +391,8 @@ Nothing else: no migration of the Kubernetes store, no CRD changed, no setting r
   `422` where its token says it is an application's, as in Entra. What it reads there is what its roles and groups are
   granted. Only the server's own token is still refused. A server that brings its own token to another one is such an
   application too: that one can use what it is granted, for the session.
+- **Entra's On-Behalf-Of for an application** is `403 mint_refused` with the reason (`AADSTS7000114`); it was `503`, as if
+  the service's own client were refused ([Incidents](incidents.md#minted-tokens-refused)).
 - **On Keycloak set `client_claim`**: `service: {claim: client_id, client_claim: client_id}`. By the default, `azp`, an
   application behind a server can be taken for that server's client
   ([Token exchange](../token-exchange.md#entra-a-users-token-brought-by-a-server-sessions)).
