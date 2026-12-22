@@ -62,16 +62,18 @@ The service does not refuse by its own `service` rule before asking: that rule i
 
 ### The protocol (tresor's `protocol.md`, first)
 
-- *The subject token* is the access token of **a person or a service**; never the actor's own, and never that of a
-  subject the service itself lets act for users.
+- *The subject token* is the access token of **a person or a service**; never the actor's own, nor that of a
+  subject the service itself lets act for users, as far as the token tells it (see what it cannot close, below).
 - A new type, `subject_not_allowed`, `403`: no grant is made for this subject. A client that does not know it acts on
   the status, a refusal.
-- tresor's reference server and conformance suite follow.
+- tresor's reference server and conformance suite follow. The reference server's actor rules name a `client:` only, so
+  the suite may check the refusal of another actor only with a token that still has its mark; the role is then tested
+  here.
 
 ### The extension
 
-It works unchanged. Today it records any refusal of a grant as an `error` in its audit, and an unknown type by its
-status. To show this one as a plain denial it needs a small change of its own: know the type, record `denied`.
+Sessions work with it unchanged, but its audit misleads: an unknown `403` type is recorded as an `error` with the code
+`no_verb`. It learns the type and records `denied`; tresor makes that change with the protocol's.
 
 ### The docs
 
@@ -102,7 +104,8 @@ No setting or schema changes.
   mark lost. The same with the `sessions` audience.
 - A person and a service with no actor role still get theirs; a caller who may not act is still `actor_not_allowed`.
 - A refused exchange leaves the grant and the fixed secrets usable.
-- tresor's conformance suite, on a real Keycloak with a token exchanged by the node.
+- On a real Keycloak, tokens exchanged by the node: a service's gets a grant, another node's is refused by its role.
+- tresor's conformance suite.
 - Live on Entra, by the duckdb-acl session: `load-etl` reads its secret through a node; what Entra answers to an
   On-Behalf-Of with an application's token, and that it comes out as `mint_refused`, not `503`.
 
