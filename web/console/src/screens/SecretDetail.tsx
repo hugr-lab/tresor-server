@@ -200,7 +200,7 @@ function Detail({ name }: { name: string }) {
   )
 }
 
-function MintedServing({ issuers, checks }: { issuers: { issuer: string; exchange?: { client_auth: string } }[]; checks: Record<string, string> }) {
+function MintedServing({ issuers, checks }: { issuers: { issuer: string; exchange?: { client_auth: string }; sessions?: { exchange?: { client_auth: string } } }[]; checks: Record<string, string> }) {
   const steps = [
     <>A caller fetches the secret with <span className="font-mono">use</span> — DuckDB directly, or a server acting for a user under a delegation grant.</>,
     <>tresor exchanges the caller's token at <strong>their</strong> identity provider (RFC 8693) for this audience. Under a delegation grant the token is the <strong>user's</strong>, never the server's.</>,
@@ -218,12 +218,15 @@ function MintedServing({ issuers, checks }: { issuers: { issuer: string; exchang
       <span className="text-muted">A lasting refusal (the user's session at the IdP ended) is <span className="font-mono">403 mint_refused</span>; an outage is <span className="font-mono">503</span>. Nothing is served instead.</span>
       <span className="eyebrow mt-2">Exchange at the identity providers</span>
       <ul className="m-0 flex list-none flex-col gap-2 p-0">
-        {issuers.map((is) => {
-          const state = checks[`exchange ${is.issuer}`]
+        {issuers.flatMap((is) => [
+          { issuer: is.issuer, exchange: is.exchange, what: '', state: checks[`exchange ${is.issuer}`] },
+          ...(is.sessions ? [{ issuer: is.issuer, exchange: is.sessions.exchange, what: 'sessions, ', state: checks[`sessions exchange ${is.issuer}`] }] : []),
+        ]).map((is) => {
+          const state = is.state
           return (
-            <li key={is.issuer} className="flex items-center gap-2 rounded-md bg-soft px-3.5 py-2.5">
+            <li key={is.what + is.issuer} className="flex items-center gap-2 rounded-md bg-soft px-3.5 py-2.5">
               <span className="break-all font-mono text-[12px]">{is.issuer}</span>
-              <span className="ml-auto text-[12px] text-muted">{is.exchange ? `client_auth: ${is.exchange.client_auth}` : 'no exchange client'}</span>
+              <span className="ml-auto text-[12px] text-muted">{is.what}{is.exchange ? `client_auth: ${is.exchange.client_auth}` : 'no exchange client'}</span>
               {state && <span className={`text-[12px] font-semibold ${state === 'ok' || state === 'ready' ? 'text-success' : 'text-warning'}`}>{state}</span>}
             </li>
           )

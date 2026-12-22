@@ -69,6 +69,10 @@ func (idp *IdP) Rotate(t *testing.T) *rsa.PrivateKey {
 const (
 	ExchangeClient = "duckdb-secrets"
 	ExchangeSecret = "svc-secret"
+	// SessionsClient is the nodes' API (spec 050): the application people's tokens for the nodes are issued for,
+	// and the client that exchanges them. Its id is its audience, as Entra's.
+	SessionsClient = "duckdb-nodes"
+	SessionsSecret = "nodes-secret"
 )
 
 // New starts an issuer; it stops with the test.
@@ -188,6 +192,7 @@ func (idp *IdP) token(w http.ResponseWriter, r *http.Request) {
 	}
 	var claims Claims
 	withRefresh := false
+	client := r.PostForm.Get("client_id")
 	switch r.PostForm.Get("grant_type") {
 	case "urn:ietf:params:oauth:grant-type:token-exchange":
 		subject := r.PostForm.Get("subject_token")
@@ -204,7 +209,7 @@ func (idp *IdP) token(w http.ResponseWriter, r *http.Request) {
 		if aud == "ignored-api" { // an IdP that ignores the audience asked for
 			aud = "somewhere-else"
 		}
-		claims = Claims{"sub": payload["sub"], "aud": aud, "azp": ExchangeClient,
+		claims = Claims{"sub": payload["sub"], "aud": aud, "azp": client,
 			"realm_access": payload["realm_access"]}
 		withRefresh = r.PostForm.Get("requested_token_type") == "urn:ietf:params:oauth:token-type:refresh_token"
 		if withRefresh && idp.NoRefreshByExchange { // as ZITADEL answers (spec 006)
@@ -224,7 +229,7 @@ func (idp *IdP) token(w http.ResponseWriter, r *http.Request) {
 			deny("invalid_grant", "AADSTS50013: Assertion failed signature validation. Trace ID: t-1 Correlation ID: c-1")
 			return
 		}
-		if !audIncludes(payload["aud"], "duckdb-secrets") {
+		if !audIncludes(payload["aud"], client) { // the assertion was issued for the client that presents it
 			deny("invalid_grant", "AADSTS50013: Assertion audience does not match the client. Trace ID: t-3")
 			return
 		}
@@ -245,7 +250,7 @@ func (idp *IdP) token(w http.ResponseWriter, r *http.Request) {
 				aud = strings.TrimSuffix(sc, "/.default")
 			}
 		}
-		claims = Claims{"sub": payload["sub"], "aud": aud, "azp": ExchangeClient, "realm_access": payload["realm_access"], "obo": true}
+		claims = Claims{"sub": payload["sub"], "aud": aud, "azp": client, "realm_access": payload["realm_access"], "obo": true}
 		idp.OBOs++
 		answer := map[string]any{"access_token": idp.Token(idp.t, claims), "token_type": "Bearer", "expires_in": 300}
 		if withRefresh {
@@ -258,7 +263,7 @@ func (idp *IdP) token(w http.ResponseWriter, r *http.Request) {
 		return
 	case "refresh_token":
 		stored, ok := idp.refreshes[r.PostForm.Get("refresh_token")]
-		if !ok {
+		if !ok || stored["azp"] != client { // a refresh token is the client's it was issued to
 			deny("invalid_grant", "refresh token not active")
 			return
 		}
@@ -336,11 +341,13 @@ func (idp *IdP) Stop() { idp.server.Close() }
 // clientAuthentic: the exchange client's secret, or a signed assertion (private_key_jwt) under one of
 // ClientKeys - its iss and sub the client, its aud the issuer, live, its jti never seen before.
 func (idp *IdP) clientAuthentic(form url.Values) bool {
-	if form.Get("client_id") != ExchangeClient {
+	client := form.Get("client_id")
+	secret, ok := map[string]string{ExchangeClient: ExchangeSecret, SessionsClient: SessionsSecret}[client]
+	if !ok {
 		return false
 	}
 	if form.Get("client_secret") != "" {
-		return form.Get("client_secret") == ExchangeSecret && form.Get("client_assertion") == ""
+		return form.Get("client_secret") == secret && form.Get("client_assertion") == ""
 	}
 	if form.Get("client_assertion_type") != "urn:ietf:params:oauth:client-assertion-type:jwt-bearer" {
 		return false
@@ -357,7 +364,7 @@ func (idp *IdP) clientAuthentic(form url.Values) bool {
 	if err := tok.Claims(key, &claims); err != nil {
 		return false
 	}
-	if claims.Issuer != ExchangeClient || claims.Subject != ExchangeClient || claims.ID == "" ||
+	if claims.Issuer != client || claims.Subject != client || claims.ID == "" ||
 		claims.ValidateWithLeeway(jwt.Expected{AnyAudience: jwt.Audience{idp.Issuer}, Time: time.Now()}, time.Minute) != nil {
 		return false
 	}

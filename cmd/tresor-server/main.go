@@ -1098,30 +1098,43 @@ func consoleHandler(cfg *config.Config) http.Handler {
 }
 
 // exchangeAuth is how the service logs in at each issuer's token endpoint with no client secret (spec 006),
-// by IssuerKey, and a readiness check per issuer that makes an assertion - degraded, not unready, when it
-// fails: only token_exchange secrets depend on it. An issuer with client_auth: secret is not in it.
-func exchangeAuth(ctx context.Context, cfg *config.Config) (map[string]mint.ClientAuth, []health.Check, error) {
-	out := map[string]mint.ClientAuth{}
+// by issuer and client (its own, its sessions audience's: spec 050), and a readiness check per client that makes
+// an assertion - degraded, not unready, when it fails: only what is minted there depends on it. A client with
+// client_auth: secret is not in it.
+func exchangeAuth(ctx context.Context, cfg *config.Config) (map[api.ExchangeKey]mint.ClientAuth, []health.Check, error) {
+	out := map[api.ExchangeKey]mint.ClientAuth{}
 	var checks []health.Check
-	for _, is := range cfg.Issuers {
-		ex := is.Exchange
+	add := func(is config.Issuer, ex *config.ExchangeClient, sessions bool, check string) error {
 		if ex == nil || ex.ClientAuth == "secret" {
-			continue
+			return nil
 		}
 		aud := clientauth.Audience{Issuer: is.Issuer, TokenEndpoint: ex.AssertionAudience == "token_endpoint"}
 		clientID, source, err := clientAssertion(ctx, cfg, ex, aud)
 		if err != nil {
-			return nil, nil, err
+			return err
 		}
-		out[config.IssuerKey(is.Issuer)] = mint.AssertionAuth{ID: clientID, Assertion: source, OmitID: ex.OmitClientID}
+		out[api.ExchangeKey{Issuer: config.IssuerKey(is.Issuer), Sessions: sessions}] =
+			mint.AssertionAuth{ID: clientID, Assertion: source, OmitID: ex.OmitClientID}
 		checks = append(checks, health.Check{
-			Name: "exchange " + is.Issuer,
+			Name: check + " " + is.Issuer,
 			Run: func(ctx context.Context) error {
 				_, err := source(ctx, "")
 				return err
 			},
 			Soft: func() bool { return true },
 		})
+		return nil
+	}
+	for _, is := range cfg.Issuers {
+		if err := add(is, is.Exchange, false, "exchange"); err != nil {
+			return nil, nil, err
+		}
+		if is.Sessions == nil {
+			continue
+		}
+		if err := add(is, is.Sessions.Exchange, true, "sessions exchange"); err != nil { // spec 050
+			return nil, nil, fmt.Errorf("sessions: %w", err)
+		}
 	}
 	return out, checks, nil
 }

@@ -354,10 +354,8 @@ func (s *Server) checkGenerators(typ, provider string, params map[string]json.Ra
 			if gen.kind != "exchange" {
 				continue
 			}
-			for _, is := range s.cfg.Issuers {
-				if gen.audience == is.Audience {
-					return false, fmt.Errorf("parameter %q exchanges for this service's own audience, never allowed", key)
-				}
+			if s.cfg.OwnAudience(gen.audience) {
+				return false, fmt.Errorf("parameter %q exchanges for this service's own audience (or its sessions audience), never allowed", key)
 			}
 		}
 	}

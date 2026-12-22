@@ -68,8 +68,8 @@ type Server struct {
 	identities map[string]login.Identity
 	material   *material.Resolver // references (ref+...): nil refuses them all
 	audit      *audit.Auditor     // spec 005: nil records nothing
-	// exchangeAuth is how the service logs in at an issuer's token endpoint (spec 006), by IssuerKey
-	exchangeAuth map[string]mint.ClientAuth
+	// exchangeAuth is how the service logs in at an issuer's token endpoint (spec 006), by issuer and client
+	exchangeAuth map[ExchangeKey]mint.ClientAuth
 	console      *Console // spec 010: /ui/ and /admin/v1; nil serves neither
 }
 

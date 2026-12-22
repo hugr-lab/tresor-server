@@ -66,11 +66,10 @@ func (s *Server) validMinted(typ string, params map[string]json.RawMessage) erro
 	if raw, has := params["scope"]; has && scope == "" && string(raw) != `""` {
 		return fmt.Errorf("a %s secret's scope is a string", tokenExchangeProvider)
 	}
-	for _, is := range s.cfg.Issuers {
-		if audience == is.Audience {
-			// a user's token for this service, in a secret sent to another server, could be replayed here
-			return fmt.Errorf("a %s secret's audience is another service's, never this one's", tokenExchangeProvider)
-		}
+	if s.cfg.OwnAudience(audience) {
+		// a user's token for this service, in a secret sent to another server, could be replayed here - and one for
+		// the sessions audience (spec 050) at the servers that act for users
+		return fmt.Errorf("a %s secret's audience is another service's, never this one's (or its sessions audience)", tokenExchangeProvider)
 	}
 	for key := range params {
 		if strings.EqualFold(key, param) {
@@ -185,14 +184,18 @@ func unavailableMint(detail string) *mintProblem {
 
 // clientRefused is the IdP refusing the service's own client (spec 017): the service's problem, an error in its
 // log with the IdP's word (no token in it), and a 503 that names none of it - nothing is kept in a grant.
-func (s *Server) clientRefused(issuer string, err error) *mintProblem {
-	s.logClientRefused(issuer, err)
+func (s *Server) clientRefused(user *auth.Caller, err error) *mintProblem {
+	s.logClientRefused(user, err)
 	return unavailableMint("the identity provider does not accept the service's own client (its configuration)")
 }
 
-func (s *Server) logClientRefused(issuer string, err error) {
-	s.log.Error("the identity provider refused the service's own client: its exchange configuration", "issuer", issuer,
-		"reason", err.Error())
+func (s *Server) logClientRefused(user *auth.Caller, err error) {
+	setting := "exchange"
+	if user.Sessions {
+		setting = "sessions.exchange"
+	}
+	s.log.Error("the identity provider refused the service's own client: its exchange configuration", "issuer", user.Issuer,
+		"setting", setting, "reason", err.Error())
 }
 
 // storeMintProblem is a store failure under a grant: a token that does not open is 500 service_error (an
@@ -204,17 +207,31 @@ func storeMintProblem(err error, detail string) *mintProblem {
 	return unavailableMint(detail)
 }
 
-func (s *Server) mintClient(ctx context.Context, issuer string) (*mint.Client, *mintProblem) {
+// ExchangeKey names one of the service's clients at an issuer: its own, or its sessions audience's (spec 050).
+type ExchangeKey struct {
+	Issuer   string // config.IssuerKey
+	Sessions bool
+}
+
+// mintClient is the client that exchanges this caller's token: the one of the audience the token was issued for
+// (spec 050) - never the other in its place.
+func (s *Server) mintClient(ctx context.Context, user *auth.Caller) (*mint.Client, *mintProblem) {
+	key := ExchangeKey{Issuer: config.IssuerKey(user.Issuer), Sessions: user.Sessions}
 	var ex *config.ExchangeClient
-	for i := range s.cfg.Issuers {
-		if config.IssuerKey(s.cfg.Issuers[i].Issuer) == config.IssuerKey(issuer) {
-			ex = s.cfg.Issuers[i].Exchange
+	for _, is := range s.cfg.Issuers {
+		if config.IssuerKey(is.Issuer) != key.Issuer {
+			continue
+		}
+		if !key.Sessions {
+			ex = is.Exchange
+		} else if is.Sessions != nil {
+			ex = is.Sessions.Exchange
 		}
 	}
 	if ex == nil {
 		return nil, &mintProblem{http.StatusUnprocessableEntity, "invalid_secret", errNoExchange.Error()}
 	}
-	tokenURL, err := s.verifier.TokenURL(ctx, issuer)
+	tokenURL, err := s.verifier.TokenURL(ctx, user.Issuer)
 	if err != nil {
 		return nil, unavailableMint("the identity provider's token endpoint is not known yet")
 	}
@@ -225,7 +242,7 @@ func (s *Server) mintClient(ctx context.Context, issuer string) (*mint.Client, *
 	}
 	// how the service logs in there (spec 006): an assertion made for it at start, or the client secret - and
 	// never an empty secret for an issuer meant to send an assertion
-	auth, ok := s.exchangeAuth[config.IssuerKey(issuer)]
+	auth, ok := s.exchangeAuth[key]
 	if !ok {
 		if ex.ClientAuth != "" && ex.ClientAuth != "secret" {
 			return nil, unavailableMint("the service's client authentication at the identity provider is not set up")
@@ -235,20 +252,19 @@ func (s *Server) mintClient(ctx context.Context, issuer string) (*mint.Client, *
 	return &mint.Client{TokenURL: tokenURL, Auth: auth, Now: s.now, Grant: ex.Grant}, nil
 }
 
-// checkMinted refuses a token not meant for the audience asked, or meant for this service itself: an IdP
-// that ignored the audience must not have a token for the service end up in a secret sent elsewhere.
+// checkMinted refuses a token not meant for the audience asked, or meant for this service itself (or for its
+// sessions audience, spec 050): an IdP that ignored the audience must not have a token for the service end up in a
+// secret sent elsewhere.
 func (s *Server) checkMinted(token *mint.Token, audience string) error {
 	auds, isJWT := mint.Audiences(token.Access)
 	if !isJWT {
 		return nil // an opaque token: its audience is the IdP's word
 	}
-	if !slices.Contains(auds, audience) {
+	if !slices.ContainsFunc(auds, func(aud string) bool { return config.SameAudience(aud, audience) }) {
 		return errors.New("the identity provider minted a token not meant for " + audience)
 	}
-	for _, is := range s.cfg.Issuers {
-		if slices.Contains(auds, is.Audience) {
-			return errors.New("the identity provider minted a token meant for this service")
-		}
+	if slices.ContainsFunc(auds, s.cfg.OwnAudience) {
+		return errors.New("the identity provider minted a token meant for this service")
 	}
 	return nil
 }
@@ -348,7 +364,7 @@ func (s *Server) mintAtGrant(ctx context.Context, user *auth.Caller, subject str
 	if len(targets) == 0 {
 		return nil
 	}
-	client, problem := s.mintClient(ctx, user.Issuer)
+	client, problem := s.mintClient(ctx, user)
 	if problem != nil {
 		return nil // minted lazily from the subject token, or refused at the read with the reason
 	}
@@ -372,7 +388,7 @@ func (s *Server) mintAtGrant(ctx context.Context, user *auth.Caller, subject str
 			case err == nil:
 				results[key] = mintResult{token: token}
 			case mint.IsClientRefused(err):
-				s.logClientRefused(user.Issuer, err) // minted lazily, as after an outage
+				s.logClientRefused(user, err) // minted lazily, as after an outage
 			case isRefusal(err):
 				results[key] = mintResult{failed: err.Error()} // the IdP's word, redacted; outages retried lazily
 				fallthrough
@@ -422,7 +438,7 @@ func (s *Server) mintedToken(r *http.Request, c *auth.Caller, audience, scope st
 		return token, nil
 	}
 	s.direct.mu.Unlock()
-	client, problem := s.mintClient(r.Context(), c.Issuer)
+	client, problem := s.mintClient(r.Context(), c)
 	if problem != nil {
 		return nil, problem
 	}
@@ -432,7 +448,7 @@ func (s *Server) mintedToken(r *http.Request, c *auth.Caller, audience, scope st
 	}
 	s.auditMint(r.Context(), c, nil, audience, "minted", err)
 	if mint.IsClientRefused(err) {
-		return nil, s.clientRefused(c.Issuer, err)
+		return nil, s.clientRefused(c, err)
 	}
 	if err != nil {
 		s.log.Warn("minting for the caller failed", "caller", c.Owner(), "audience", audience, "reason", err.Error())
@@ -486,7 +502,7 @@ func (s *Server) mintedForGrant(r *http.Request, gr *grant, key, audience, scope
 		if usable(token) {
 			return token, nil
 		}
-		client, problem := s.mintClient(ctx, gr.user.Issuer)
+		client, problem := s.mintClient(ctx, &gr.user)
 		if problem != nil {
 			return nil, problem
 		}
@@ -503,7 +519,7 @@ func (s *Server) mintedForGrant(r *http.Request, gr *grant, key, audience, scope
 					continue // another replica renewed it meanwhile (and spent the refresh token): take its
 				}
 				if mint.IsClientRefused(err) {
-					return nil, s.clientRefused(gr.user.Issuer, err) // the refresh token was not spent: kept
+					return nil, s.clientRefused(&gr.user, err) // the refresh token was not spent: kept
 				}
 				if mint.IsInvalidGrant(err) {
 					next = mintResult{failed: sessionEnded}
@@ -540,7 +556,7 @@ func (s *Server) mintedForGrant(r *http.Request, gr *grant, key, audience, scope
 			}
 			s.auditMint(ctx, callerOf(r), nil, audience, "minted", err)
 			if mint.IsClientRefused(err) {
-				return nil, s.clientRefused(gr.user.Issuer, err)
+				return nil, s.clientRefused(&gr.user, err)
 			}
 			if err != nil {
 				s.log.Warn("minting for the grant's user failed", "user", gr.user.Owner(), "audience", audience,

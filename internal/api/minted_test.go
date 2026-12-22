@@ -323,7 +323,7 @@ func TestMintWithAssertion(t *testing.T) {
 	key, _ := rsa.GenerateKey(rand.Reader, 2048)
 	f.idp.ClientKeys = map[string]any{"k1": &key.PublicKey}
 	source := clientauth.JWT(testidp.ExchangeClient, clientauth.Header{KID: "k1"}, clientauth.Audience{Issuer: f.idp.Issuer}, rsaKey{key})
-	f.srv.exchangeAuth = map[string]mint.ClientAuth{config.IssuerKey(f.idp.Issuer): mint.AssertionAuth{ID: testidp.ExchangeClient, Assertion: source}}
+	f.srv.exchangeAuth = map[ExchangeKey]mint.ClientAuth{{Issuer: config.IssuerKey(f.idp.Issuer)}: mint.AssertionAuth{ID: testidp.ExchangeClient, Assertion: source}}
 	f.do("PUT", "/v1/secrets/echo", f.admin, mintedSecret)
 	f.do("PUT", "/v1/secrets/echo/grants/a", f.admin, `{"principal":"role:analysts","verbs":["use"]}`)
 	for range 2 { // a fresh assertion each time: the IdP refuses a jti it saw
@@ -336,7 +336,7 @@ func TestMintWithAssertion(t *testing.T) {
 		t.Fatalf("the token request: %v", f.idp.LastForm)
 	}
 	failing := func(context.Context, string) (string, error) { return "", errors.New("no identity") }
-	f.srv.exchangeAuth = map[string]mint.ClientAuth{config.IssuerKey(f.idp.Issuer): mint.AssertionAuth{ID: testidp.ExchangeClient, Assertion: failing}}
+	f.srv.exchangeAuth = map[ExchangeKey]mint.ClientAuth{{Issuer: config.IssuerKey(f.idp.Issuer)}: mint.AssertionAuth{ID: testidp.ExchangeClient, Assertion: failing}}
 	f.srv.direct = directCache{}
 	before := f.idp.Exchanges
 	if r := f.do("GET", "/v1/secrets/echo", f.alice, ""); r.status != 503 {
