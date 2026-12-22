@@ -142,8 +142,8 @@ issuers:
   there: they exchange nothing.
 - **Services in front of the nodes** (an MCP server, a REST service) need nothing here. Each has its own app
   registration, exchanges its users' tokens for the nodes' API, and runs their statements with those: whatever
-  service it came through, the token a node brings is for the one `sessions.audience`. (That first exchange, in front
-  of the nodes, has not been checked live.)
+  service it came through, the token a node brings is for the one `sessions.audience`. (Checked live on Entra,
+  from the service in front to the storage.)
 - **One `sessions` audience per issuer.** Two platforms on one service and one tenant share the nodes' API
   registration, or each has a service of its own.
 - **The `service` rule must tell applications from people in both audiences' tokens.** It is how a node is known as a
