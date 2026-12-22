@@ -28,7 +28,8 @@ and refused under a delegation grant. The service's own audience stays refused e
 
 - **The write** refuses the service's own audience only.
 - **At a grant's exchange** nothing is minted for it, and a token a grant holds from before the audience became the
-  sessions one is not served.
+  sessions one is not served. A held token is checked at every read as at its mint: one that also names the service or a
+  sessions audience is renewed or refused.
 - **A minted token** that names a sessions audience nobody asked for is refused, as one that names the service.
 - **The log** of a refused client carries a `hint` for `AADSTS700231` (use `client_auth: file`) and `AADSTS700211` (no
   credential for the issuer, or one still spreading). Both come as `invalid_client`: `503`, nothing kept.
@@ -41,6 +42,10 @@ No setting, route or schema changes.
 
 - **Directly**, a person gets a token in their own name for an API they may sign in to anyway. 0.11.1 did the same.
 - **Under a grant**, a server would get itself new tokens to sign in as the user, renewed for the grant's life. Refused.
+  A server that holds a user's token for this service (Keycloak's flow) can still read as that user without the grant,
+  while that token lives: the service cannot tell it from the user.
+- **Audiences are compared as written**: another name of the nodes' API is not recognised, and an opaque token is not
+  checked. As before; the docs say it.
 - **What it opens**: a secret of this kind with too wide a scope sends the person's token for the nodes to another
   server. It is so for every `token_exchange` secret; administrators write the scope. The docs say it.
 

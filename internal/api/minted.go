@@ -515,7 +515,10 @@ func (s *Server) mintedToken(r *http.Request, c *auth.Caller, audience, scope st
 // rotated refresh token twice.
 func (s *Server) mintedForGrant(r *http.Request, gr *grant, key, audience, scope string,
 	fresh func(*mint.Token) bool) (*mint.Token, *mintProblem) {
-	usable := func(t *mint.Token) bool { return fresh(t) || (t != nil && t.Expiry.IsZero()) }
+	// a token stored before the configuration named one of its audiences is not served: renewed, or refused (spec 052)
+	usable := func(t *mint.Token) bool {
+		return t != nil && (fresh(t) || t.Expiry.IsZero()) && s.checkMinted(t, audience) == nil
+	}
 	// a fresh token needs no lock
 	if token, _, _, err := s.loadMinted(r.Context(), gr.idHash, key); err == nil && usable(token) {
 		return token, nil
