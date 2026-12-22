@@ -15,7 +15,7 @@ issuers:
     service_flows: [client_credentials, private_key_jwt]
     roles_claim: realm_access.roles
     # a client-credentials token carries Keycloak's client_id session note (the service_account scope)
-    service: {claim: client_id}
+    service: {claim: client_id, client_claim: client_id}
     # the service's own client at Keycloak: it mints token_exchange secrets for callers (tresor specs/010)
     exchange: {client_id: duckdb-secrets, client_secret_env: TRESOR_EXCHANGE_SECRET}
 policy:

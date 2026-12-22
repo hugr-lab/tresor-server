@@ -56,6 +56,12 @@ func TestRefusalsNameNoToken(t *testing.T) {
 	if !IsUnsupported(err) {
 		t.Fatalf("unsupported: %v", err)
 	}
+	// Keycloak 26.6's words for an application's token (spec 054)
+	_, err = serve(t, 400, `{"error":"invalid_request","error_description":"Refresh token not valid as `+
+		`requested_token_type because creating a new session is needed"}`).Exchange(ctx, "s", "a", "", true)
+	if !IsUnsupported(err) {
+		t.Fatalf("no session to refresh: %v", err)
+	}
 	if _, err := (&Client{TokenURL: "http://127.0.0.1:1/token", Auth: SecretAuth{ID: "c", Secret: "s"}}).Exchange(ctx, "s", "a", "", false); err == nil ||
 		strings.Contains(err.Error(), "127.0.0.1") {
 		t.Fatalf("unreachable, and the error names nothing: %v", err)

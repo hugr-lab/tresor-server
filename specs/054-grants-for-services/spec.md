@@ -27,6 +27,12 @@ such a service gets its grant already: the token the node exchanges has lost `cl
 - **The protocol**, first (tresor #131, its spec 065): the subject token is a person's or a service's, never the actor's
   own.
 
+- **Keycloak's recipes and docs** set `client_claim: client_id`. With *use refresh tokens for client credentials* on, an
+  exchanged token keeps `client_id` while `azp` names the node (seen on 26.6.4): by the default, `azp`, the application
+  would carry the node's `client:` principal. Found by the review of tresor #131.
+- Keycloak refuses a refresh token at such an exchange. The service then asks for an access token only, as it does
+  already, and mints again while the subject token lives.
+
 No setting, route, schema or problem type changes.
 
 ## Enforcement & security

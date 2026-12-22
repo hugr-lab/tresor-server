@@ -131,7 +131,7 @@ For Keycloak, the issuer is the realm's URL and:
   -e TRESOR_ISSUERS="[{issuer: 'https://sso.corp.example/realms/corp', audience: duckdb-secrets, client_id: duckdb,
       scopes: [openid], human_flows: [authorization_code, device_code], service_flows: [client_credentials],
       roles_claim: realm_access.roles, ignore_roles: [offline_access, uma_authorization, 'default-roles-*'],
-      service: {claim: client_id}}]" \
+      service: {claim: client_id, client_claim: client_id}}]" \
 ```
 
 - **Check it**: `curl https://secrets.corp.example/readyz` - every check `ok` (the state, the key, the issuer);

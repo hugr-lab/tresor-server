@@ -154,6 +154,10 @@ issuers:
   the node reads what the application's roles are granted. On-Behalf-Of takes no application's token in Entra: a secret
   that exchanges the caller's token is refused for it. Give it a secret with a fixed value, or one made by a
   [rule](generated.md#a-key-a-workload-identity-jwt_assertion-and-rules).
+- **On Keycloak, an application behind a node**: set `service: {claim: client_id, client_claim: client_id}`. The default
+  `client_claim`, `azp`, names the node in a token the node exchanged, and some of those keep `client_id`: the
+  application would then be taken for the node's client. Most lose `client_id`, so an application that is an
+  administrator is named by a role in `policy.admins`, not by `client:`.
 - **Only a subject token**: as a bearer, a token of this audience is `401` on every route.
 - **A secret may mint for this audience** (since 0.11.3): the one people sign in to the nodes with. It is served to who
   reads it directly, with their own token for this service; under a delegation grant it is `403 mint_refused`.

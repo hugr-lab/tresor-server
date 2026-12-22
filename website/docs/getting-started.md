@@ -41,7 +41,7 @@ issuers:
     human_flows: [authorization_code, device_code]
     service_flows: [client_credentials]
     roles_claim: realm_access.roles
-    service: {claim: client_id}
+    service: {claim: client_id, client_claim: client_id}
 policy:
   admins: [role:secrets_admin]
 ```
