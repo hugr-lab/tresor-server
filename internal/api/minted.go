@@ -36,6 +36,10 @@ const (
 // tokenParam is where a minted token goes, per secret type; a type not listed cannot be minted.
 var tokenParam = map[string]string{"http": "bearer_token", "quack": "token"}
 
+// errWrongAudience: the identity provider answered with a token for another audience than the one asked, or for this
+// service itself. Its configuration is wrong: lasting, not an outage (spec 051).
+var errWrongAudience = errors.New("the identity provider minted a token")
+
 var errNoExchange = errors.New("this service cannot mint tokens for the caller's issuer (no exchange client)")
 
 func isMinted(sec *state.Secret) bool { return sec.Provider == tokenExchangeProvider }
@@ -261,10 +265,10 @@ func (s *Server) checkMinted(token *mint.Token, audience string) error {
 		return nil // an opaque token: its audience is the IdP's word
 	}
 	if !slices.ContainsFunc(auds, func(aud string) bool { return config.SameAudience(aud, audience) }) {
-		return errors.New("the identity provider minted a token not meant for " + audience)
+		return fmt.Errorf("%w not meant for %s", errWrongAudience, audience)
 	}
 	if slices.ContainsFunc(auds, s.cfg.OwnAudience) {
-		return errors.New("the identity provider minted a token meant for this service")
+		return fmt.Errorf("%w meant for this service", errWrongAudience)
 	}
 	return nil
 }
@@ -457,7 +461,7 @@ func (s *Server) mintedToken(r *http.Request, c *auth.Caller, audience, scope st
 	}
 	if err != nil {
 		s.log.Warn("minting for the caller failed", "caller", c.Owner(), "audience", audience, "reason", err.Error())
-		if isRefusal(err) || strings.Contains(err.Error(), "minted a token") {
+		if isRefusal(err) || errors.Is(err, errWrongAudience) {
 			return nil, refusedMint("the identity provider refused to mint a token for the caller: " + err.Error())
 		}
 		return nil, unavailableMint("the identity provider did not answer")
@@ -532,10 +536,14 @@ func (s *Server) mintedForGrant(r *http.Request, gr *grant, key, audience, scope
 				}
 				s.log.Warn("renewing a minted token failed", "user", gr.user.Owner(), "audience", audience,
 					"reason", err.Error())
+				if errors.Is(err, errWrongAudience) {
+					s.keepRefresh(ctx, gr.idHash, key, version, token, renewed)
+					return nil, refusedMint(renewRefused + err.Error())
+				}
 				if !isRefusal(err) {
 					return nil, unavailableMint("the identity provider did not renew the token")
 				}
-				next = mintResult{failed: "renewing the user's token was refused: " + err.Error()}
+				next = mintResult{failed: renewRefused + err.Error()}
 				break
 			}
 			next = mintResult{token: renewed}
@@ -566,7 +574,7 @@ func (s *Server) mintedForGrant(r *http.Request, gr *grant, key, audience, scope
 			if err != nil {
 				s.log.Warn("minting for the grant's user failed", "user", gr.user.Owner(), "audience", audience,
 					"reason", err.Error())
-				if !isRefusal(err) && !strings.Contains(err.Error(), "minted a token") {
+				if !isRefusal(err) && !errors.Is(err, errWrongAudience) {
 					return nil, unavailableMint("the identity provider did not answer")
 				}
 				next = mintResult{failed: "minting for the user was refused: " + err.Error()}
@@ -600,11 +608,29 @@ func (s *Server) mintedForGrant(r *http.Request, gr *grant, key, audience, scope
 	return nil, unavailableMint("the grant's token kept changing")
 }
 
-const sessionEnded = "the user's session at the identity provider has ended"
+const (
+	sessionEnded = "the user's session at the identity provider has ended"
+	renewRefused = "renewing the user's token was refused: "
+)
+
+// keepRefresh: a renewal gave a token for the wrong audience (spec 051). That token is dropped, and no refusal is kept
+// in the grant: once the identity provider is put right, the next read renews. A rotated refresh token is stored with
+// the old, expired token: the one before it is spent.
+func (s *Server) keepRefresh(ctx context.Context, idHash []byte, key string, version int64, old, renewed *mint.Token) {
+	if renewed.Refresh == old.Refresh {
+		return
+	}
+	kept := *old
+	kept.Refresh = renewed.Refresh
+	err := s.storeMintedRetried(ctx, idHash, key, version+1, mintResult{token: &kept})
+	if err != nil && !errors.Is(err, state.ErrConflict) && !errors.Is(err, state.ErrNotFound) {
+		s.log.Error("a grant's minted token could not be stored", "error", err.Error())
+	}
+}
 
 // refusal is a kept failure as the caller reads it.
 func refusal(failed string) string {
-	if failed == sessionEnded || strings.HasPrefix(failed, "renewing the user's token was refused") ||
+	if failed == sessionEnded || strings.HasPrefix(failed, renewRefused) ||
 		strings.HasPrefix(failed, "minting for the user was refused") {
 		return failed
 	}

@@ -11,6 +11,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -46,7 +47,12 @@ type IdP struct {
 	// UnauthorizedClient: the service's client is not allowed to exchange (Entra's app not found, Keycloak's
 	// token-exchange permission missing; spec 017)
 	UnauthorizedClient bool
-	seenJTI            map[string]bool
+	// RefreshAudience: refreshed tokens are for this audience instead of the one they were minted for, as Keycloak
+	// drops the narrowed audience at a refresh (spec 051)
+	RefreshAudience []string
+	// OneTimeRefresh: a refresh spends the refresh token presented; only the new one works
+	OneTimeRefresh bool
+	seenJTI        map[string]bool
 	// rotated: the key the JWKS publishes instead of Key after Rotate (kid k2) - Key's tokens then fail
 	rotated *rsa.PrivateKey
 }
@@ -284,11 +290,19 @@ func (idp *IdP) token(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		idp.Refreshed++
+		if idp.OneTimeRefresh {
+			delete(idp.refreshes, r.PostForm.Get("refresh_token"))
+		}
 	default:
 		deny("unsupported_grant_type", "")
 		return
 	}
-	answer := map[string]any{"access_token": idp.Token(idp.t, claims), "token_type": "Bearer", "expires_in": 300,
+	access := claims
+	if idp.RefreshAudience != nil && r.PostForm.Get("grant_type") == "refresh_token" {
+		access = maps.Clone(claims)
+		access["aud"] = idp.RefreshAudience
+	}
+	answer := map[string]any{"access_token": idp.Token(idp.t, access), "token_type": "Bearer", "expires_in": 300,
 		"issued_token_type": "urn:ietf:params:oauth:token-type:access_token"}
 	if withRefresh {
 		refresh := fmt.Sprintf("rt-%d-%d", time.Now().UnixNano(), len(idp.refreshes))

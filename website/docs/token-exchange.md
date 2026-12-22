@@ -139,7 +139,8 @@ azure: {identity: workload}
 - **On Keycloak**, the client of `sessions.exchange` must not itself carry this service's audience (an audience mapper,
   as the nodes' login client has): use a client of its own. Keycloak drops the narrowed audience at a refresh, the
   renewed token is then for this service too, and it is refused: the mint at the grant works, and later reads answer
-  `503`, "the identity provider did not renew the token", with the reason in the log.
+  `403 mint_refused` with the reason ("… minted a token meant for this service"). Once the client is put right, the
+  same grant renews again.
 - **Conditional Access** that asks for more than the user's login had is a refusal: a node cannot ask the user. (Not
   checked live.)
 
