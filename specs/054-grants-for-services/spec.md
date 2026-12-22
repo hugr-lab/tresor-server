@@ -128,7 +128,7 @@ No setting or schema changes.
 - **Keep `422 invalid_secret`**: nothing is wrong with a secret, and a client cannot tell this refusal from a malformed
   request.
 
-## Open questions
+## Decided
 
-- Should a service that is an administrator manage through a node? Proposed: yes, as a person does; the actor rule
-  already bounds it. The duckdb-acl session agrees; the owner decides.
+- A service that is an administrator manages through a node, as a person does, where the actor rule passes the verb (the
+  owner, 2026-12-22).
