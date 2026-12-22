@@ -1,6 +1,6 @@
 # Spec 053: a roles or groups claim that is a plain string
 
-- **Status**: accepted
+- **Status**: implemented (#149; released in 0.11.4)
 - **Date**: 2026-12-22
 - **Author**: the owner (accepted 2026-12-22)
 - **Asked by**: the duckdb-acl session, from hugr-platform #104: a node now and then did not see its secret

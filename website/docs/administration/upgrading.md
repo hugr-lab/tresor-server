@@ -384,6 +384,23 @@ Nothing else: no migration of the Kubernetes store, no CRD changed, no setting r
 - **Going back to 0.11.2**: a secret for the `sessions` audience stays stored, and every read of it is refused.
 - **Versions.** tresor's conformance suite runs at tresor `823ef84`, as in 0.11.2. The recipes' defaults are v0.11.3.
 
+### Upgrading to 0.11.4 (specs 053, 054)
+
+- **Nothing to migrate.** No migration, no CRD change, no setting added or renamed.
+- **An application gets a delegation grant for its session on a server, as a person does** (an ETL job; spec 054). It was
+  `422` where its token says it is an application's, as in Entra. What it reads there is what its roles and groups are
+  granted. Only the server's own token is still refused. A server that brings its own token to another one is such an
+  application too: that one can use what it is granted, for the session.
+- **On Keycloak set `client_claim`**: `service: {claim: client_id, client_claim: client_id}`. By the default, `azp`, an
+  application behind a server can be taken for that server's client
+  ([Token exchange](../token-exchange.md#entra-a-users-token-brought-by-a-server-sessions)).
+- **A `roles_claim` or `groups_claim` that is a plain string** is now one role or group, whole; it gave nothing (spec
+  053). Check that these settings name the claims you mean: one that names `email` or `scope` now gives that text as a
+  role or a group ([Configuration](../configuration.md)).
+- **Going back to 0.11.3**: applications get no new grants where their token says what they are; those made live on until
+  they expire.
+- **Versions.** tresor's conformance suite runs at tresor `21558e0` (its specs/065). The recipes' defaults are v0.11.4.
+
 ## Check
 
 - Every replica ready, on the new version: the console's Service screen names it.

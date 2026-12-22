@@ -43,12 +43,12 @@ its GitHub OIDC identity - no key exists to steal. Check the exact identity - th
 cosign v3 or later:
 
 ```sh
-cosign verify ghcr.io/hugr-lab/tresor-server:v0.11.3 \
-  --certificate-identity https://github.com/hugr-lab/tresor-server/.github/workflows/image.yml@refs/tags/v0.11.3 \
+cosign verify ghcr.io/hugr-lab/tresor-server:v0.11.4 \
+  --certificate-identity https://github.com/hugr-lab/tresor-server/.github/workflows/image.yml@refs/tags/v0.11.4 \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 
-cosign verify ghcr.io/hugr-lab/charts/tresor-server:0.11.3 \
-  --certificate-identity https://github.com/hugr-lab/tresor-server/.github/workflows/chart.yml@refs/tags/v0.11.3 \
+cosign verify ghcr.io/hugr-lab/charts/tresor-server:0.11.4 \
+  --certificate-identity https://github.com/hugr-lab/tresor-server/.github/workflows/chart.yml@refs/tags/v0.11.4 \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 
@@ -56,14 +56,14 @@ Only release tags are for running (spec 049). A `:sha-<short>` image is a test b
 main, and signed from that branch: `image.yml@refs/heads/<branch>`. A looser check (any workflow of the repository,
 any ref) would accept it too: check the tag.
 
-- **Verify a digest, deploy that digest**: a tag can move; `image.tag: v0.11.3@sha256:…` on the chart (the same
+- **Verify a digest, deploy that digest**: a tag can move; `image.tag: v0.11.4@sha256:…` on the chart (the same
   reference in a recipe's image) pins what was verified. A policy controller (Kyverno, Sigstore's policy-controller) can require the
   signature at admission.
 - **The SBOM and the provenance** (BuildKit's attestations, beside the image in the registry):
 
   ```sh
-  docker buildx imagetools inspect ghcr.io/hugr-lab/tresor-server:v0.11.3 --format '{{ json .SBOM }}'
-  docker buildx imagetools inspect ghcr.io/hugr-lab/tresor-server:v0.11.3 --format '{{ json .Provenance }}'
+  docker buildx imagetools inspect ghcr.io/hugr-lab/tresor-server:v0.11.4 --format '{{ json .SBOM }}'
+  docker buildx imagetools inspect ghcr.io/hugr-lab/tresor-server:v0.11.4 --format '{{ json .Provenance }}'
   ```
 
 - **The scan**: the linux/amd64 image is scanned (Trivy) before anything is pushed; a HIGH or CRITICAL finding
