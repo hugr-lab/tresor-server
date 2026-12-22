@@ -18,33 +18,32 @@ such a service gets its grant already: the token the node exchanges has lost `cl
 
 ## Design
 
-- `POST /v1/delegations` no longer refuses a subject for being a service.
-- Still refused, `422 invalid_secret` as today: the actor's own token, and the token of another server the policy lets act
-  for users (`policy.actors`, by the check the actor itself passes).
+- `POST /v1/delegations` takes a person's token and an application's alike: the service does not ask which it is.
+- Refused as before: the actor's own token (`422 invalid_secret`).
 - The grant is a person's in every way: the subject's own rights, through the actor rule. A service that is an
   administrator manages through a node where the rule passes the verb (the owner, 2026-12-22).
 - Minting does not change: the IdP decides. Entra's On-Behalf-Of takes no application's token, so such a secret is
   refused at its read; the grant and the other secrets work.
-- **The protocol**, first: the subject token is a person's or a service's, never the actor's own nor another acting
-  server's.
+- **The protocol**, first (tresor #131, its spec 065): the subject token is a person's or a service's, never the actor's
+  own.
 
 No setting, route, schema or problem type changes.
 
 ## Enforcement & security
 
 - A node uses a service's secrets while the session's grant lives (8 hours at most), as it does a person's.
-- **Not changed**: on Keycloak another node's exchanged token is not recognised as a server's, and gets a grant, as
-  today. It takes a node that brings its token to the other one.
+- **Another node is a subject as well**: a node that brings its own token to a second one lets it use what it is granted,
+  for that session. On Keycloak it is so today; on Entra it is new.
 
 ## Testing
 
-- A service's token gets a grant: its own secrets are read, another role's and the server's are not. The same with the
-  `sessions` audience.
-- Refused: the actor's own token, another actor's. A refused exchange leaves the grant usable.
+- An application's token, marked as one or with the mark lost in an exchange, gets a grant: its own secrets are read, the
+  node's are not, and it writes only as an administrator through a node that may. The same with the `sessions` audience.
+- Refused: the actor's own token.
 - Live on Entra, by the duckdb-acl session: `load-etl` reads its secret through a node; an On-Behalf-Of secret comes out
   as `mint_refused`, not `503`.
 
 ## Alternatives considered
 
-- **A type of its own for the refusal, and telling another server by its role after an exchange**: more protocol, a change
-  in the extension and rules per issuer, for a case nobody has met. Dropped by the owner's wish to keep it simple.
+- **Refuse a token of another server that acts for users**: dropped by the owner ("for tresor it makes no difference
+  whose token it is, a person's or an application's"); after Keycloak's exchange it would not hold anyway.

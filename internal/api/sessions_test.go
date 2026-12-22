@@ -147,13 +147,13 @@ func TestSessionsSubjectRefused(t *testing.T) {
 	}{
 		"an actor not in the policy": {rogue, person, 403},
 		"a person as the actor":      {f.alice, person, 403},
-		"a service's token":          {node, f.idp.Service(t, testidp.SessionsClient, "etl"), 422},
+		"a service's token":          {node, f.idp.Service(t, testidp.SessionsClient, "etl"), 201},
 		"the actor's own":            {node, f.idp.Token(t, testidp.Claims{"sub": "sa-node", "aud": testidp.SessionsClient}), 422},
 		"another audience":           {node, f.stranger, 401},
 		"expired": {node, f.idp.Token(t, testidp.Claims{"sub": "alice-id", "aud": testidp.SessionsClient,
 			"exp": time.Now().Add(-time.Hour).Unix()}), 401},
 	} {
-		if g, r := f.grantFor(c.actor, c.subject); g != "" || r.status != c.status {
+		if g, r := f.grantFor(c.actor, c.subject); r.status != c.status || (g != "") != (c.status == 201) {
 			t.Errorf("%s: %d %s", name, r.status, r.brief())
 		}
 	}

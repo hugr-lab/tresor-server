@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/hugr-lab/tresor-server/internal/testidp"
 )
 
 // grantFor exchanges `user`'s token for a grant held by the actor `actorToken`; the id, or "" on refusal.
@@ -223,15 +225,52 @@ func TestActorByRole(t *testing.T) {
 	}
 }
 
+// an application is a grant's subject as a person is (spec 054), whether its token still says it is one (Entra) or an
+// exchange lost the mark (Keycloak): its own grants, never the node's; management where it is an administrator and the
+// node may pass it
+func TestServiceSubject(t *testing.T) {
+	f := newFixture(t, "")
+	for name, role := range map[string]string{"jobs_own": "jobs", "nodes_own": "nodes"} {
+		f.do("PUT", "/v1/secrets/"+name, f.admin, s3Secret)
+		f.do("PUT", "/v1/secrets/"+name+"/grants/g", f.admin, `{"principal":"role:`+role+`","verbs":["use"]}`)
+	}
+	node := f.idp.Service(t, "duckdb-secrets", "node", "nodes")
+	for name, job := range map[string]string{
+		"marked": f.idp.Service(t, "duckdb-secrets", "job", "jobs"),
+		"the mark lost": f.idp.Token(t, testidp.Claims{"sub": "sa-job", "aud": "duckdb-secrets", "azp": "node",
+			"realm_access": map[string]any{"roles": []any{"jobs"}}}),
+	} {
+		g, r := f.grantFor(node, job)
+		if g == "" {
+			t.Fatalf("%s: %d %s", name, r.status, r.body)
+		}
+		if r := f.do("GET", "/v1/secrets/jobs_own", node, "", "Delegation", g); r.status != 200 {
+			t.Errorf("%s, its own secret: %d %s", name, r.status, r.body)
+		}
+		if r := f.do("GET", "/v1/secrets/nodes_own", node, "", "Delegation", g); r.status != 404 {
+			t.Errorf("%s, the node's secret: %d", name, r.status)
+		}
+		if r := f.do("PUT", "/v1/secrets/by_job", node, s3Secret, "Delegation", g); r.status != 403 {
+			t.Errorf("%s, a write by no administrator: %d", name, r.status)
+		}
+	}
+	for actor, want := range map[string]int{node: 403, f.idp.Service(t, "duckdb-secrets", "admin-node"): 201} {
+		g, r := f.grantFor(actor, f.etl)
+		if g == "" {
+			t.Fatalf("an administrator: %d %s", r.status, r.body)
+		}
+		if r := f.do("PUT", "/v1/secrets/by_etl", actor, s3Secret, "Delegation", g); r.status != want {
+			t.Errorf("a write by an administrator: %d, want %d: %s", r.status, want, r.body)
+		}
+	}
+}
+
 func TestExchangeRefusals(t *testing.T) {
 	f := newFixture(t, "")
 	node := f.idp.Service(t, "duckdb-secrets", "node")
 	pinned := f.idp.Service(t, "duckdb-secrets", "pinned")
 	if _, r := f.grantFor(node, node); r.status != 422 {
 		t.Fatalf("self-exchange: %d", r.status)
-	}
-	if _, r := f.grantFor(node, f.etl); r.status != 422 {
-		t.Fatalf("a service as the subject: %d", r.status)
 	}
 	if _, r := f.grantFor(pinned, f.alice); r.status != 403 {
 		t.Fatalf("an actor pinned to another issuer: %d", r.status)

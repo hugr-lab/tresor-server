@@ -149,9 +149,9 @@ func (s *Server) exchange(w http.ResponseWriter, r *http.Request) {
 		problem(w, http.StatusUnauthorized, "unauthenticated", "the subject token is missing, invalid or expired")
 		return
 	}
-	// a grant is a person's, for a server: not a service's, and never the actor's own
-	if user.Service || user.Owner() == actor.Owner() {
-		problem(w, http.StatusUnprocessableEntity, "invalid_secret", "the subject token must be a person's")
+	// a grant is for a person or an application alike (spec 054), never for the actor itself
+	if user.Owner() == actor.Owner() {
+		problem(w, http.StatusUnprocessableEntity, "invalid_secret", "the subject token must not be the server's own")
 		return
 	}
 	ttl := defaultGrantTTL
