@@ -371,6 +371,19 @@ Nothing else: no migration of the Kubernetes store, no CRD changed, no setting r
 - **Versions.** tresor's conformance suite runs at tresor `823ef84` (its main after specs/063). The recipes' defaults
   are v0.11.2.
 
+### Upgrading to 0.11.3 (spec 052)
+
+- **Nothing to migrate.** No migration, no CRD change, no setting added or renamed. Without `sessions` nothing changes.
+- **With `sessions`, a secret may mint for that audience again**: the one people sign in to the servers with. 0.11.2
+  refused to write it (`422`) or serve it (`403`). It is served to who reads it directly, with their own token; under a
+  delegation grant it stays `403 mint_refused`. Keep its scope to those servers' addresses
+  ([Token exchange](../token-exchange.md#entra-a-users-token-brought-by-a-server-sessions)).
+- **On AKS use `client_auth: file`**, not `azure`: Entra refuses a workload identity's token as another application's
+  assertion (`AADSTS700231`). The page said otherwise until now
+  ([On AKS](../token-exchange.md#on-aks-the-pods-own-token)). The log of a refused client now says so (`hint`).
+- **Going back to 0.11.2**: a secret for the `sessions` audience stays stored, and every read of it is refused.
+- **Versions.** tresor's conformance suite runs at tresor `823ef84`, as in 0.11.2. The recipes' defaults are v0.11.3.
+
 ## Check
 
 - Every replica ready, on the new version: the console's Service screen names it.
