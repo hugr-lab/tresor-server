@@ -246,7 +246,8 @@ func (idp *IdP) token(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if sub, _ := payload["sub"].(string); strings.HasPrefix(sub, "sa-") { // an app's token: OBO is for users
-			deny("invalid_grant", "AADSTS50000: an application's token cannot be exchanged on behalf of a user. Trace ID: t-4")
+			// as seen live (spec 054)
+			deny("unauthorized_client", "AADSTS7000114: Application 'x' is not allowed to make application on-behalf-of calls. Trace ID: t-4")
 			return
 		}
 		if payload["sub"] == "no-consent" {

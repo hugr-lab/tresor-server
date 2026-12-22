@@ -72,7 +72,7 @@ issuers:
     service_flows: [client_credentials]
     roles_claim: realm_access.roles
     ignore_roles: [offline_access, uma_authorization, default-roles-*]
-    service: {claim: client_id}
+    service: {claim: client_id, client_claim: client_id}
 policy:
   admins: [role:secrets_admin]
   actors:

@@ -296,6 +296,17 @@ func TestRolesAsAnObject(t *testing.T) {
 	}
 }
 
+// an application's token a node exchanged at Keycloak may keep client_id while azp names the node (spec 054): with
+// client_claim: client_id it is the application's client, never the node's
+func TestExchangedServiceIsNotTheNode(t *testing.T) {
+	claims := map[string]any{"client_id": "job", "azp": "node"}
+	cfg := config.Issuer{Service: &config.ServiceRule{Claim: "client_id", ClientClaim: "client_id"}}
+	c := callerFrom(cfg, "https://kc", "sa-job", time.Time{}, claims)
+	if !c.Service || !c.Has("client:job") || c.Has("client:node") {
+		t.Fatalf("%+v", c)
+	}
+}
+
 // spec 053: a single value sent as a string is a list of one, whole; what is no name stays nothing
 func TestClaimAsAString(t *testing.T) {
 	cfg := config.Issuer{RolesClaim: "realm_access.roles", GroupsClaim: "groups", IgnoreRoles: []string{"default-roles-*"}}

@@ -85,5 +85,7 @@ for the assertion's issuer, or one made minutes ago.
   service"): `403`; the token is dropped, never served. The IdP's configuration, an operator's fix: a client whose
   tokens carry this service's audience, or an audience the IdP ignores. At a renewal nothing is kept in the grant: put
   right, the next read renews. At a first mint under a grant the refusal is kept: a new session mints.
+- **Entra's `AADSTS7000114`**: an application's token, and On-Behalf-Of takes a person's only. Give the application a
+  secret of another kind ([Token exchange](../token-exchange.md#entra-a-users-token-brought-by-a-server-sessions)).
 - **Entra's `AADSTS65001`**: consent missing for the downstream API
   ([Token exchange](../token-exchange.md#entra-on-behalf-of-a-federated-credential)).

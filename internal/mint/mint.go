@@ -110,9 +110,10 @@ func (e *Error) Error() string {
 
 // ClientRefused: the IdP does not accept the service's own client (spec 017) - a secret wrong or expired, a
 // federated credential that does not match, an app not found or not allowed to exchange. The operator's to fix:
-// it says nothing of the user.
+// it says nothing of the user. Entra's refusal of an application's token (spec 054) comes under the same code, and
+// is about the subject.
 func (e *Error) ClientRefused() bool {
-	return e.Code == "invalid_client" || e.Code == "unauthorized_client"
+	return e.Code == "invalid_client" || e.Code == "unauthorized_client" && e.Description != noAppOBO
 }
 
 // IsClientRefused: err is the IdP refusing the service's own client.
@@ -194,6 +195,12 @@ func oboScope(audience, scope string, withRefresh bool) string {
 	return scope
 }
 
+// appOBO is Entra's code for On-Behalf-Of with an application's token; noAppOBO is what a reader is told.
+const (
+	appOBO   = "AADSTS7000114"
+	noAppOBO = appOBO + ": On-Behalf-Of takes a person's token, never an application's"
+)
+
 // aadsts is an Entra error's code, at the start of its description.
 var aadsts = regexp.MustCompile(`^AADSTS\d{4,8}`)
 
@@ -266,6 +273,9 @@ func (c *Client) post(ctx context.Context, form url.Values, presented string, ke
 		desc := answer.ErrorDesc
 		if m := aadsts.FindString(desc); m != "" {
 			desc = m // Entra's code is what to look up; the rest of its message (trace ids, names) is not kept
+			if m == appOBO {
+				desc = noAppOBO
+			}
 		} else if c.Grant == "on_behalf_of" {
 			desc = "" // from Entra with no code: its message may name a person or an app
 		}
