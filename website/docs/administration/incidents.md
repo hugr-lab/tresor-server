@@ -70,6 +70,10 @@ description. The audit's outcome is `error`. Nothing is stored in a delegation g
 expired, a federated credential, the exchange permission) and the next read mints
 ([The service's own credentials](credentials.md)).
 
+For two of Entra's codes the log says what to do (`hint`): `AADSTS700231`, `client_auth: azure` with a workload
+identity ([on AKS use `file`](../token-exchange.md#on-aks-the-pods-own-token)); `AADSTS700211`, no federated credential
+for the assertion's issuer, or one made minutes ago.
+
 ## Minted tokens refused
 
 - **The user's session ended**: the IdP answers `invalid_grant` - the refresh token or the subject token is dead.

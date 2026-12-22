@@ -71,9 +71,8 @@ func (s *Server) validMinted(typ string, params map[string]json.RawMessage) erro
 		return fmt.Errorf("a %s secret's scope is a string", tokenExchangeProvider)
 	}
 	if s.cfg.OwnAudience(audience) {
-		// a user's token for this service, in a secret sent to another server, could be replayed here - and one for
-		// the sessions audience (spec 050) at the servers that act for users
-		return fmt.Errorf("a %s secret's audience is another service's, never this one's (or its sessions audience)", tokenExchangeProvider)
+		// a user's token for this service, in a secret sent to another server, could be replayed here
+		return fmt.Errorf("a %s secret's audience is another service's, never this one's", tokenExchangeProvider)
 	}
 	for key := range params {
 		if strings.EqualFold(key, param) {
@@ -198,8 +197,23 @@ func (s *Server) logClientRefused(user *auth.Caller, err error) {
 	if user.Sessions {
 		setting = "sessions.exchange"
 	}
-	s.log.Error("the identity provider refused the service's own client: its exchange configuration", "issuer", user.Issuer,
-		"setting", setting, "reason", err.Error())
+	attrs := []any{"issuer", user.Issuer, "setting", setting, "reason", err.Error()}
+	if hint := clientHint(err); hint != "" {
+		attrs = append(attrs, "hint", hint)
+	}
+	s.log.Error("the identity provider refused the service's own client: its exchange configuration", attrs...)
+}
+
+// clientHint is what to do about an Entra code whose cause is known (spec 052, seen on AKS).
+func clientHint(err error) string {
+	switch {
+	case strings.Contains(err.Error(), "AADSTS700231"):
+		return "a workload identity's token cannot be the assertion of another application: on Kubernetes use " +
+			"client_auth: file with a projected ServiceAccount token"
+	case strings.Contains(err.Error(), "AADSTS700211"):
+		return "no federated credential of the application names the assertion's issuer; a new one takes minutes to work"
+	}
+	return ""
 }
 
 // storeMintProblem is a store failure under a grant: a token that does not open is 500 service_error (an
@@ -256,9 +270,9 @@ func (s *Server) mintClient(ctx context.Context, user *auth.Caller) (*mint.Clien
 	return &mint.Client{TokenURL: tokenURL, Auth: auth, Now: s.now, Grant: ex.Grant}, nil
 }
 
-// checkMinted refuses a token not meant for the audience asked, or meant for this service itself (or for its
-// sessions audience, spec 050): an IdP that ignored the audience must not have a token for the service end up in a
-// secret sent elsewhere.
+// checkMinted refuses a token not meant for the audience asked, or meant for this service itself, or for a sessions
+// audience (spec 050) that was not asked: an IdP that ignored the audience must not have a token for the service end
+// up in a secret sent elsewhere.
 func (s *Server) checkMinted(token *mint.Token, audience string) error {
 	auds, isJWT := mint.Audiences(token.Access)
 	if !isJWT {
@@ -269,6 +283,11 @@ func (s *Server) checkMinted(token *mint.Token, audience string) error {
 	}
 	if slices.ContainsFunc(auds, s.cfg.OwnAudience) {
 		return fmt.Errorf("%w meant for this service", errWrongAudience)
+	}
+	if slices.ContainsFunc(auds, func(aud string) bool {
+		return s.cfg.SessionsAudience(aud) && !config.SameAudience(aud, audience)
+	}) {
+		return fmt.Errorf("%w meant for a sessions audience too", errWrongAudience)
 	}
 	return nil
 }
@@ -361,7 +380,8 @@ func (s *Server) mintAtGrant(ctx context.Context, user *auth.Caller, subject str
 	gens []*generator) map[string]mintResult {
 	targets := map[string][2]string{}
 	for _, gen := range gens {
-		if gen.kind == "exchange" && !s.cfg.OwnAudience(gen.audience) { // its read is refused (mintedToken)
+		// their reads are refused (mintedToken)
+		if gen.kind == "exchange" && !s.cfg.OwnAudience(gen.audience) && !s.cfg.SessionsAudience(gen.audience) {
 			targets[mintKey(gen.audience, gen.scope)] = [2]string{gen.audience, gen.scope}
 		}
 	}
@@ -428,14 +448,20 @@ func isRefusal(err error) bool {
 // user), or the problem.
 func (s *Server) mintedToken(r *http.Request, c *auth.Caller, audience, scope string) (*mint.Token, *mintProblem) {
 	if s.cfg.OwnAudience(audience) {
-		// refused at the write; a secret written before the audience became the service's (sessions, spec 050) is
-		// refused here, with whatever a grant or the cache still holds for it
-		return nil, refusedMint("the secret's audience is this service's own (or its sessions audience): never minted")
+		// refused at the write; a secret written before the audience became the service's is refused here
+		return nil, refusedMint("the secret's audience is this service's own: never minted")
+	}
+	gr := grantOf(r)
+	if gr != nil && s.cfg.SessionsAudience(audience) {
+		// a server holding a grant must not get itself a new token to sign in as the user (spec 052) - nor one the
+		// grant holds from before the audience became the sessions one
+		return nil, refusedMint("the secret's audience is the one users bring to servers (sessions): minted for who " +
+			"reads directly, never under a delegation grant")
 	}
 	key := mintKey(audience, scope)
 	now := s.now()
 	fresh := func(t *mint.Token) bool { return t != nil && t.Expiry.Sub(now) > mintMargin }
-	if gr := grantOf(r); gr != nil {
+	if gr != nil {
 		return s.mintedForGrant(r, gr, key, audience, scope, fresh)
 	}
 	// directly: the caller's own token, exchanged on demand; cached per caller and audience until shortly

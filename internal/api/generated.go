@@ -355,7 +355,7 @@ func (s *Server) checkGenerators(typ, provider string, params map[string]json.Ra
 				continue
 			}
 			if s.cfg.OwnAudience(gen.audience) {
-				return false, fmt.Errorf("parameter %q exchanges for this service's own audience (or its sessions audience), never allowed", key)
+				return false, fmt.Errorf("parameter %q exchanges for this service's own audience, never allowed", key)
 			}
 		}
 	}

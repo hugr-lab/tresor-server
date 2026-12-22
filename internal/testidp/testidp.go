@@ -47,6 +47,8 @@ type IdP struct {
 	// UnauthorizedClient: the service's client is not allowed to exchange (Entra's app not found, Keycloak's
 	// token-exchange permission missing; spec 017)
 	UnauthorizedClient bool
+	// ClientError: the client is refused as invalid_client with this description (spec 052)
+	ClientError string
 	// RefreshAudience: refreshed tokens are for this audience instead of the one they were minted for, as Keycloak
 	// drops the narrowed audience at a refresh (spec 051)
 	RefreshAudience []string
@@ -190,6 +192,10 @@ func (idp *IdP) token(w http.ResponseWriter, r *http.Request) {
 	idp.LastForm = r.PostForm
 	if !idp.clientAuthentic(r.PostForm) {
 		deny("invalid_client", "bad client")
+		return
+	}
+	if idp.ClientError != "" {
+		deny("invalid_client", idp.ClientError)
 		return
 	}
 	if idp.UnauthorizedClient {

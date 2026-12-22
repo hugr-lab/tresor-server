@@ -20,7 +20,7 @@ For `token_exchange` secrets the service logs in to the IdP as its own client
 | `client_auth` | Rotation |
 | --- | --- |
 | `secret` | The secret is read from `client_secret_env` at start: change it, then restart the replicas. |
-| `azure` | Nothing: the identity's token is the assertion. The federated credential names the identity. |
+| `azure` | Nothing: the identity's token is the assertion. The federated credential names the identity. Not on AKS ([Token exchange](../token-exchange.md#on-aks-the-pods-own-token)). |
 | `file` | Nothing: the kubelet rotates the projected token; the service reads it at each request. |
 | `keyvault` | The key's current version signs, and `x5t` (or `kid`) is read at start: a rotation in the vault signs with the new version under the old name, and the IdP refuses (`503`) until the configuration and the replicas follow. Without that window: a new key under a new name, registered at the IdP; then `key` and `x5t` changed and the replicas restarted; then the old key removed. |
 | `key_file` | ZITADEL's key: a new key in ZITADEL, the Secret updated, the replicas restarted. |

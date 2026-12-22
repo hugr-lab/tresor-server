@@ -78,6 +78,8 @@ A claim interpolated into a header, a connection string or a URL is text the use
   exchange for this service's own audience, a claim that names the session or binds a token (`sid`,
   `session_state`, `jti`, `nonce`, `at_hash`, `c_hash`, `s_hash`), `${` of a known kind with no closing `}`.
   A login field that renews it (`refresh_token`) is never served.
+- **Under a delegation grant**: an exchange for the [`sessions`](token-exchange.md#entra-a-users-token-brought-by-a-server-sessions)
+  audience is `403 mint_refused`; read directly, it is served.
 - **At the read**: `403 mint_refused` - the identity provider refused, the caller's token has no such claim
   (empty, a list or an object counts as none), or the claim is shaped like a token; `503` - the identity
   provider did not answer. Never an empty value.

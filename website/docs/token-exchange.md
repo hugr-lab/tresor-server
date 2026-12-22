@@ -24,7 +24,7 @@ Every way but `secret` needs no secret of the service's own (spec 006).
 | `client_auth` | What the service sends | For |
 | --- | --- | --- |
 | `secret` (default) | the client secret from `client_secret_env` | any IdP |
-| `azure` | a token of its Azure identity (`azure.identity`: managed or workload), for a federated credential | Entra |
+| `azure` | a token of its Azure identity (`azure.identity: managed`), for a federated credential | Entra, on Container Apps; not on AKS ([below](#on-aks-the-pods-own-token)) |
 | `file` | the token in `assertion_file`, read at each request: a projected ServiceAccount token | Keycloak, any IdP trusting the cluster's issuer |
 | `keyvault` | a JWT it signs with `key` in Key Vault (RS256 or ES256), as `kid` | any IdP with `private_key_jwt`, on Azure |
 | `key_file` | a JWT it signs with `key_file`: ZITADEL's key file, or a PEM key with `kid` | ZITADEL; any IdP with `private_key_jwt`, with no KMS |
@@ -60,7 +60,7 @@ issuers:
   - issuer: https://login.microsoftonline.com/<tenant>/v2.0
     audience: <the service's API client id>
     exchange: {client_id: <the app registration's client id>, client_auth: azure, grant: on_behalf_of}
-azure: {identity: managed}         # Container Apps; workload on AKS
+azure: {identity: managed}         # Container Apps; on AKS client_auth: file, below
 ```
 
 - **The request**: the caller's token as a JWT bearer assertion, `requested_token_use=on_behalf_of`, and a scope:
@@ -81,15 +81,36 @@ azure: {identity: managed}         # Container Apps; workload on AKS
 - **The caller** is a person: OBO mints a token for a user, and Entra refuses an app's token.
 
 1. On the app registration, add a federated credential of the kind *Managed identity*, naming the service's
-   user-assigned identity. This holds on Container Apps and on AKS alike: the assertion is the identity's
-   Entra token.
+   user-assigned identity: the assertion is the identity's Entra token. This is for Container Apps, not AKS.
 2. The service asks its identity for a token with the audience `api://AzureADTokenExchange`, and sends it as
    the client assertion.
 
-- **On AKS, an alternative**: the federated credential trusts the cluster's OIDC issuer and the
-  ServiceAccount's subject. The service then sends the pod's projected token itself: `client_auth: file`,
-  `assertion_file` the path in `AZURE_FEDERATED_TOKEN_FILE`.
 - **Sovereign clouds** use another audience. This build sends the public cloud's.
+
+### On AKS: the pod's own token
+
+`client_auth: azure` does not work with AKS workload identity. The identity's token is itself got by a federated
+credential, and Entra refuses such a token as another application's assertion (`AADSTS700231`; seen live with
+`sessions.exchange`, and `exchange` sends the same assertion). The application trusts the cluster instead, and the
+service sends the pod's projected token:
+
+```yaml
+exchangeToken: {enabled: true, audience: api://AzureADTokenExchange}   # the chart
+config:
+  issuers:
+    - issuer: https://login.microsoftonline.com/<tenant>/v2.0
+      audience: <the service's API client id>
+      exchange:
+        client_id: <the app registration's client id>
+        client_auth: file
+        assertion_file: /var/run/tresor/idp-token/token
+        grant: on_behalf_of
+```
+
+- **The federated credential** on the app registration: the issuer is the cluster's OIDC issuer, the subject
+  `system:serviceaccount:<namespace>:<serviceAccount>`, the audience `api://AzureADTokenExchange`.
+- **A new credential takes minutes to work.** Until then some exchanges are refused (`AADSTS700211`): the reads answer
+  `503`, nothing is kept in a grant, and later reads succeed.
 
 ### Entra: a user's token brought by a server (`sessions`)
 
@@ -104,8 +125,11 @@ issuers:
     service: {claim: <what marks an application's token>, client_claim: azp}   # see below
     sessions:
       audience: <the nodes' API client id>
-      exchange: {client_id: <the nodes' API client id>, client_auth: azure, grant: on_behalf_of}
-azure: {identity: workload}
+      exchange:                                  # on AKS; on Container Apps client_auth: azure
+        client_id: <the nodes' API client id>
+        client_auth: file
+        assertion_file: /var/run/tresor/idp-token/token
+        grant: on_behalf_of
 ```
 
 - **The server** sends the user's token as it is, as the subject token of `POST /v1/delegations`, with its own token
@@ -113,16 +137,26 @@ azure: {identity: workload}
 - **What the grant mints** starts from that user's token, exchanged by `sessions.exchange`: at the grant, later while
   the token lives, and at every renewal. A grant from a token of the service's own audience uses `exchange`. Neither
   client ever stands in for the other.
-- **In Entra**: the nodes' app registration gets the federated credential of the kind *Managed identity* naming the
-  service's identity, and the downstream API's delegated permission with consent (the steps above, on that app).
+- **In Entra**: the nodes' app registration gets the federated credential that trusts the service, and the downstream
+  API's delegated permission with consent (the steps above, on that app). The nodes themselves need no credential
+  there: they exchange nothing.
+- **Services in front of the nodes** (an MCP server, a REST service) need nothing here. Each has its own app
+  registration, exchanges its users' tokens for the nodes' API, and runs their statements with those: whatever
+  service it came through, the token a node brings is for the one `sessions.audience`. (That first exchange, in front
+  of the nodes, has not been checked live.)
+- **One `sessions` audience per issuer.** Two platforms on one service and one tenant share the nodes' API
+  registration, or each has a service of its own.
 - **The `service` rule must tell applications from people in both audiences' tokens.** It is how a node is known as a
   server (without it: `403 actor_not_allowed`), and how an application's token is refused as a subject token. An
   application's token that carries no marker is taken for a person's, and reads what its roles are granted. In Entra
   the marker `idtyp` is an optional claim, set per app registration: add it to the nodes' app as well as the
   service's, and look at a real token of each before relying on it. A claim that people's tokens carry too (`azp`)
   is no marker.
-- **Only a subject token**: as a bearer, a token of this audience is `401` on every route. Nothing is minted for this
-  audience, and a secret that names it is refused.
+- **Only a subject token**: as a bearer, a token of this audience is `401` on every route.
+- **A secret may mint for this audience** (since 0.11.3): the one people sign in to the nodes with. It is served to who
+  reads it directly, with their own token; under a delegation grant it is `403 mint_refused`, so that a server cannot
+  get itself new tokens to sign in as its users. Keep such a secret's scope to the nodes' own addresses: whoever
+  receives the token can use it at the nodes as that person.
 - **What the service then holds**: a user's token for the nodes, sealed in the grant until it expires, sent only to
   the issuer's token endpoint. Whoever controls the service could present it to a node.
 - **Roles come from that token**: people need their app roles on the nodes' API. A role of that API that is also an
