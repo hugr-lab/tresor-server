@@ -15,7 +15,7 @@ param location string = resourceGroup().location
 param prefix string = 'tresor'
 
 @description('The image: ghcr.io/hugr-lab/tresor-server:<tag>.')
-param image string = 'ghcr.io/hugr-lab/tresor-server:v0.11.2'
+param image string = 'ghcr.io/hugr-lab/tresor-server:v0.11.3'
 
 @description('The state store: postgres (Azure Database for PostgreSQL, Burstable B1ms) or sqlserver (Azure SQL, Basic).')
 @allowed(['postgres', 'sqlserver'])

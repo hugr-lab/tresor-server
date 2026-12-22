@@ -20,7 +20,7 @@ The service verifies tokens from any OIDC issuer. Two ways to get one:
 ## 2. The service
 
 Get the binary (`go build ./cmd/tresor-server`), or run the image
-`ghcr.io/hugr-lab/tresor-server:v0.11.2`.
+`ghcr.io/hugr-lab/tresor-server:v0.11.3`.
 
 A configuration for the Keycloak above:
 

@@ -1,6 +1,6 @@
 # Spec 052: the secret people sign in to the nodes with, beside `sessions`
 
-- **Status**: accepted
+- **Status**: implemented (#146; released in 0.11.3)
 - **Date**: 2026-12-22
 - **Author**: the owner (accepted 2026-12-22)
 - **Asked by**: hugr-platform #104, found live on AKS with 0.11.2: with `sessions` the platform does not install

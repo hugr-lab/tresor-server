@@ -58,7 +58,7 @@ ATTACH 'tresor:tresor-app.<environment>.westeurope.azurecontainerapps.io' AS cor
 | `admins` | - | who manages secrets (principals) |
 | `actors` | `[]` | the servers that act for users (delegation grants) |
 | `materialAllow` | this vault, `duckdb-*` | where references may read |
-| `image` | `ghcr.io/hugr-lab/tresor-server:v0.11.2` | a release tag; its digest pinned in production |
+| `image` | `ghcr.io/hugr-lab/tresor-server:v0.11.3` | a release tag; its digest pinned in production |
 | `minReplicas`, `maxReplicas` | 2, 3 | |
 | `prefix` | `tresor` | the resources' names: lower-case letters and digits, a letter first |
 | `location` | the resource group's | |
