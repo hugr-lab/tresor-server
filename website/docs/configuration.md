@@ -298,6 +298,13 @@ every route. See [Token exchange](token-exchange.md#entra-a-users-token-brought-
 `urn:zitadel:iam:org:project:roles`). An issuer whose claim points at an object used to get nothing, and now
 gets the keys: check the claim it names.
 
+**Roles from a string**: a `roles_claim` or `groups_claim` that is a plain string is one role or group, whole: it is
+never split at spaces or commas (spec 053). Check here too that the setting names the claim you mean.
+
+**Keycloak's groups**: put `multivalued: "true"` in the config of the group membership mapper. Without it, simultaneous
+first logins may now and then get the groups as a string, or no groups at all (seen on Keycloak 26.6.4). The service
+reads the string; for a claim that is absent it can do nothing, and that person has no groups until the next token.
+
 ### `vault`
 
 OpenBao or HashiCorp Vault (spec 007): the KEK in Transit (`keys.kind: vault`), `ref+vault`, `client_auth: vault`. See

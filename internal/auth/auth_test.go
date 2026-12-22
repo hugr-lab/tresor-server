@@ -277,13 +277,13 @@ func TestCheckIssuer(t *testing.T) {
 	}
 }
 
-// a roles claim that is an object gives its keys (ZITADEL, spec 006); a list its items; anything else nothing
+// a roles claim that is an object gives its keys (ZITADEL, spec 006); a list its items; a number nothing
 func TestRolesAsAnObject(t *testing.T) {
 	claims := map[string]any{
 		"urn:zitadel:iam:org:project:roles": map[string]any{"analysts": map[string]any{"123": "acme.zitadel.cloud"},
 			"admins": map[string]any{"123": "acme.zitadel.cloud"}},
 		"realm_access": map[string]any{"roles": []any{"a", "", 3, "b"}},
-		"scalar":       "x",
+		"scalar":       7,
 	}
 	if got := stringsAt(claims, "urn:zitadel:iam:org:project:roles"); len(got) != 2 || got[0] != "admins" || got[1] != "analysts" {
 		t.Fatalf("an object's keys, sorted: %v", got)
@@ -293,5 +293,29 @@ func TestRolesAsAnObject(t *testing.T) {
 	}
 	if got := stringsAt(claims, "scalar"); got != nil {
 		t.Fatalf("a scalar: %v", got)
+	}
+}
+
+// spec 053: a single value sent as a string is a list of one, whole; what is no name stays nothing
+func TestClaimAsAString(t *testing.T) {
+	cfg := config.Issuer{RolesClaim: "realm_access.roles", GroupsClaim: "groups", IgnoreRoles: []string{"default-roles-*"}}
+	const self = "subject:https://kc|u"
+	for _, tc := range []struct {
+		name          string
+		roles, groups any
+		want          []string
+	}{
+		{"both", "analyst", "hugr-nodes", []string{self, "role:analyst", "group:hugr-nodes"}},
+		{"a group's path", nil, "/sales", []string{self, "group:sales"}},
+		{"never split", "a b", "c,d e", []string{self, "role:a b", "group:c,d e"}},
+		{"empty", "", "", []string{self}},
+		{"an ignored role", "default-roles-hugr", nil, []string{self}},
+		{"no names", 7, true, []string{self}},
+	} {
+		c := callerFrom(cfg, "https://kc", "u", time.Time{}, map[string]any{
+			"realm_access": map[string]any{"roles": tc.roles}, "groups": tc.groups})
+		if !slices.Equal(c.Principals, tc.want) {
+			t.Errorf("%s: %v, want %v", tc.name, c.Principals, tc.want)
+		}
 	}
 }
