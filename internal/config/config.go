@@ -891,7 +891,7 @@ func (c *Config) ServiceKMSKeys() (aws, gcp []string) {
 	}
 	var clients []*ExchangeClient
 	for _, is := range c.Issuers {
-		clients = append(clients, is.Exchange)
+		clients = append(clients, is.exchangeClients()...)
 	}
 	for _, id := range c.Dynamic.Identities {
 		clients = append(clients, id.Client)
@@ -915,7 +915,7 @@ func (c *Config) ServiceKeys() []string {
 	}
 	var clients []*ExchangeClient
 	for _, is := range c.Issuers {
-		clients = append(clients, is.Exchange)
+		clients = append(clients, is.exchangeClients()...)
 	}
 	for _, id := range c.Dynamic.Identities {
 		clients = append(clients, id.Client)
@@ -1046,6 +1046,8 @@ type Issuer struct {
 	// Exchange is the service's own confidential client at this issuer (specs/010): with it the service
 	// mints `token_exchange` secrets - a token for the caller - by RFC 8693 token exchange.
 	Exchange *ExchangeClient `yaml:"exchange"`
+	// Sessions is a second audience, taken only as a delegation's subject token (spec 050).
+	Sessions *Sessions `yaml:"sessions"`
 	// CAFile: PEM certificates trusted for this issuer's discovery and keys, besides the system's (spec 026) -
 	// a cluster's own CA for its ServiceAccount issuer.
 	CAFile string `yaml:"ca_file"`
@@ -1053,6 +1055,41 @@ type Issuer struct {
 	// (spec 026) - the service's projected ServiceAccount token, for a Kubernetes API server that serves its
 	// issuer's discovery to authenticated accounts only.
 	DiscoveryTokenFile string `yaml:"discovery_token_file"`
+}
+
+// Sessions: tokens people present to the servers that act for them (the nodes' API), which such a server brings as
+// they are (spec 050). With an IdP whose exchange takes a token only from the application it was issued for (Entra's
+// On-Behalf-Of), what a grant made from one mints is exchanged by that application's client: Exchange, never the
+// issuer's own. Without it nothing is minted under such a grant.
+type Sessions struct {
+	Audience string          `yaml:"audience"`
+	Exchange *ExchangeClient `yaml:"exchange"`
+}
+
+// exchangeClients are the service's clients at the issuer: its own, and the sessions audience's.
+func (is *Issuer) exchangeClients() []*ExchangeClient {
+	out := []*ExchangeClient{is.Exchange}
+	if is.Sessions != nil {
+		out = append(out, is.Sessions.Exchange)
+	}
+	return out
+}
+
+// SameAudience compares two audiences with one trailing '/' ignored on each: Entra answers https://storage.azure.com
+// for https://storage.azure.com/ (spec 050). For what is minted only - a caller's token is checked exactly.
+func SameAudience(a, b string) bool {
+	return strings.TrimSuffix(a, "/") == strings.TrimSuffix(b, "/")
+}
+
+// OwnAudience says whether an audience is one whose tokens this service takes: an issuer's, or its sessions
+// audience. Nothing is ever minted for one.
+func (c *Config) OwnAudience(audience string) bool {
+	for _, is := range c.Issuers {
+		if SameAudience(audience, is.Audience) || (is.Sessions != nil && SameAudience(audience, is.Sessions.Audience)) {
+			return true
+		}
+	}
+	return false
 }
 
 // ExchangeClient names the service's client at an issuer; its secret comes from the environment, never
@@ -1475,18 +1512,15 @@ func (c *Config) validate() error {
 				is.Service.ClientClaim = "azp"
 			}
 		}
-		if ex := is.Exchange; ex != nil {
-			if err := ex.validate(c.Azure.Identity, c.Vault.used(), c.AWS.Region != ""); err != nil {
-				return fmt.Errorf("issuers[%d]: %w", i, err)
+		if err := c.validateExchange(is.Issuer, is.Exchange); err != nil {
+			return fmt.Errorf("issuers[%d]: %w", i, err)
+		}
+		if is.Sessions != nil {
+			if strings.TrimSpace(is.Sessions.Audience) == "" {
+				return fmt.Errorf("issuers[%d].sessions.audience is required", i)
 			}
-			// a v1 issuer's token endpoint (/oauth2/token) takes resource, not scope: OBO would be refused for
-			// every caller, looking like the callers' fault
-			if ex.Grant == "on_behalf_of" && strings.Contains(is.Issuer, "sts.windows.net") {
-				return fmt.Errorf("issuers[%d]: exchange.grant on_behalf_of needs Entra's v2 issuer (https://login.microsoftonline.com/<tenant>/v2.0): "+
-					"set the service's app to v2 tokens (requestedAccessTokenVersion: 2)", i)
-			}
-			if ex.ClientAuth == "awskms" && kmsRegion(ex.Key) != c.AWS.Region {
-				return fmt.Errorf("issuers[%d]: exchange.key is in aws.region (%s): its ARN names another", i, c.AWS.Region)
+			if err := c.validateExchange(is.Issuer, is.Sessions.Exchange); err != nil {
+				return fmt.Errorf("issuers[%d].sessions: %w", i, err)
 			}
 		}
 		if len(is.Algorithms) == 0 {
@@ -1525,6 +1559,15 @@ func (c *Config) validate() error {
 		for j, alg := range is.Algorithms {
 			if !allowedAlgorithms[alg] {
 				return fmt.Errorf("issuers[%d].algorithms[%d] is not allowed (asymmetric only)", i, j)
+			}
+		}
+	}
+	// a sessions audience is never one the service takes as a login, whichever issuer's: a token for it must stay a
+	// subject token only
+	for i, is := range c.Issuers {
+		for _, other := range c.Issuers {
+			if is.Sessions != nil && SameAudience(is.Sessions.Audience, other.Audience) {
+				return fmt.Errorf("issuers[%d].sessions.audience is another than the service's own (an issuer's audience)", i)
 			}
 		}
 	}
@@ -2205,6 +2248,26 @@ func (c *Config) validateIdentities() error {
 				return fmt.Errorf("%s.client: %w", where, err)
 			}
 		}
+	}
+	return nil
+}
+
+// validateExchange checks a client the service exchanges tokens with at an issuer (nil: none).
+func (c *Config) validateExchange(issuer string, ex *ExchangeClient) error {
+	if ex == nil {
+		return nil
+	}
+	if err := ex.validate(c.Azure.Identity, c.Vault.used(), c.AWS.Region != ""); err != nil {
+		return err
+	}
+	// a v1 issuer's token endpoint (/oauth2/token) takes resource, not scope: OBO would be refused for
+	// every caller, looking like the callers' fault
+	if ex.Grant == "on_behalf_of" && strings.Contains(issuer, "sts.windows.net") {
+		return errors.New("exchange.grant on_behalf_of needs Entra's v2 issuer (https://login.microsoftonline.com/<tenant>/v2.0): " +
+			"set the app to v2 tokens (requestedAccessTokenVersion: 2)")
+	}
+	if ex.ClientAuth == "awskms" && kmsRegion(ex.Key) != c.AWS.Region {
+		return fmt.Errorf("exchange.key is in aws.region (%s): its ARN names another", c.AWS.Region)
 	}
 	return nil
 }

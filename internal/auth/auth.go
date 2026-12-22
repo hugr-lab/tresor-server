@@ -55,6 +55,9 @@ type Caller struct {
 	// non-blank of preferred_username, name, email, upn. Never an identity: nothing is granted, owned or audited
 	// by it. Kept with a delegation grant: the grant's user's.
 	Name string `json:",omitempty"`
+	// Sessions: the token was of the issuer's sessions audience (spec 050), taken by VerifySubject only. Kept with a
+	// delegation grant: what the grant mints is exchanged by that audience's client. A grant stored before has none.
+	Sessions bool `json:",omitempty"`
 }
 
 // Client is the caller's client: principal (a service), or "".
@@ -344,6 +347,16 @@ func (v *Verifier) TokenURL(ctx context.Context, iss string) (string, error) {
 
 // Verify checks a raw bearer token and returns its caller. Every failure wraps ErrUnauthenticated.
 func (v *Verifier) Verify(ctx context.Context, raw string) (*Caller, error) {
+	return v.verify(ctx, raw, false)
+}
+
+// VerifySubject checks a delegation's subject token (spec 050): as Verify, and a token of the issuer's sessions
+// audience is taken too - its caller is marked (Caller.Sessions). A token holding both audiences is the service's own.
+func (v *Verifier) VerifySubject(ctx context.Context, raw string) (*Caller, error) {
+	return v.verify(ctx, raw, true)
+}
+
+func (v *Verifier) verify(ctx context.Context, raw string, subject bool) (*Caller, error) {
 	iss, err := unverifiedIssuer(raw)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrUnauthenticated, err)
@@ -360,7 +373,9 @@ func (v *Verifier) Verify(ctx context.Context, raw string) (*Caller, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrUnauthenticated, err)
 	}
-	if !slices.Contains(token.Audience, is.cfg.Audience) {
+	own := slices.Contains(token.Audience, is.cfg.Audience)
+	sessions := !own && subject && is.cfg.Sessions != nil && slices.Contains(token.Audience, is.cfg.Sessions.Audience)
+	if !own && !sessions {
 		return nil, fmt.Errorf("%w: aud %v does not contain %q", ErrUnauthenticated, token.Audience, is.cfg.Audience)
 	}
 	var payload json.RawMessage
@@ -376,7 +391,9 @@ func (v *Verifier) Verify(ctx context.Context, raw string) (*Caller, error) {
 	if token.Subject == "" {
 		return nil, fmt.Errorf("%w: no sub", ErrUnauthenticated)
 	}
-	return callerFrom(is.cfg, token.Issuer, token.Subject, token.Expiry, claims), nil
+	c := callerFrom(is.cfg, token.Issuer, token.Subject, token.Expiry, claims)
+	c.Sessions = sessions
+	return c, nil
 }
 
 // displayName is who the subject is, for people to read: the first non-blank of preferred_username, name, email,

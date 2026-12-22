@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -1045,5 +1046,70 @@ func TestSignStores(t *testing.T) {
 	}
 	if (SignAWS{}).TagOr() != "true" {
 		t.Fatal("the default tag")
+	}
+}
+
+// spec 050: a second audience for a delegation's subject tokens, with a client of its own
+func TestSessions(t *testing.T) {
+	issuer := func(sessions string) string {
+		return strings.Replace(good, "audience: duckdb-secrets\n", "audience: duckdb-secrets\n    sessions: "+sessions+"\n", 1)
+	}
+	azure := "azure: {identity: managed}\n"
+	cfg, err := Parse([]byte(issuer("{audience: nodes, exchange: {client_id: nodes, client_auth: azure, grant: on_behalf_of}}") + azure))
+	if err != nil || cfg.Issuers[0].Sessions.Exchange.Grant != "on_behalf_of" || cfg.Issuers[0].Exchange != nil {
+		t.Fatalf("sessions: %v", err)
+	}
+	if !cfg.OwnAudience("nodes/") || !cfg.OwnAudience("duckdb-secrets") || cfg.OwnAudience("other") {
+		t.Fatal("the service's own audiences")
+	}
+	if _, err := Parse([]byte(issuer("{audience: nodes}"))); err != nil {
+		t.Fatalf("with no exchange: %v", err)
+	}
+	t.Setenv("TRESOR_TEST_SESSIONS", "s3cr3t")
+	cfg, err = Parse([]byte(issuer("{audience: nodes, exchange: {client_id: nodes, client_secret_env: TRESOR_TEST_SESSIONS}}")))
+	if err != nil || cfg.Issuers[0].Sessions.Exchange.ClientSecret != "s3cr3t" {
+		t.Fatalf("its secret from the env: %v", err)
+	}
+	// its key is the service's own: no unwrap and no sign may use it
+	key := "https://kv.vault.azure.net/keys/nodes"
+	cfg, err = Parse([]byte(issuer("{audience: nodes, exchange: {client_id: nodes, client_auth: keyvault, key: '"+key+"', kid: k}}") + azure))
+	if err != nil || !slices.Contains(cfg.ServiceKeys(), key) {
+		t.Fatalf("a service key: %v", err)
+	}
+	arn := "arn:aws:kms:eu-central-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab"
+	awskms := issuer("{audience: nodes, exchange: {client_id: nodes, client_auth: awskms, key: '" + arn + "', kid: k}}")
+	cfg, err = Parse([]byte(awskms + "aws: {region: eu-central-1}\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if keys, _ := cfg.ServiceKMSKeys(); !slices.Contains(keys, arn) {
+		t.Fatal("a service key in KMS")
+	}
+
+	second := func(audience string) string {
+		return strings.Replace(issuer("{audience: nodes}"), "issuers:\n",
+			"issuers:\n  - {issuer: 'https://second.example', audience: "+audience+"}\n", 1)
+	}
+	if _, err := Parse([]byte(second("other"))); err != nil {
+		t.Fatalf("a second issuer: %v", err)
+	}
+	for name, c := range map[string]struct{ doc, want string }{
+		"no audience":               {issuer("{exchange: {client_id: nodes, client_auth: azure}}") + azure, "sessions.audience is required"},
+		"the issuer's own":          {issuer("{audience: duckdb-secrets}"), "is another than the service's own"},
+		"the issuer's own, a slash": {issuer("{audience: duckdb-secrets/}"), "is another than the service's own"},
+		"another issuer's":          {second("nodes"), "is another than the service's own"},
+		"a bad client":              {issuer("{audience: nodes, exchange: {client_id: nodes, client_auth: magic}}"), "sessions: exchange.client_auth"},
+		"azure with no identity":    {issuer("{audience: nodes, exchange: {client_id: nodes, client_auth: azure}}"), "sessions: exchange.client_auth"},
+		"another region's key":      {awskms + "aws: {region: us-east-1}\n", "sessions: exchange.key"},
+		"an unknown setting":        {issuer("{audience: nodes, client_id: x}"), "client_id"},
+	} {
+		if _, err := Parse([]byte(c.doc)); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	v1 := strings.Replace(issuer("{audience: nodes, exchange: {client_id: nodes, client_auth: azure, grant: on_behalf_of}}")+azure,
+		cfg.Issuers[0].Issuer, "https://sts.windows.net/t/", 1)
+	if _, err := Parse([]byte(v1)); err == nil || !strings.Contains(err.Error(), "v2 issuer") {
+		t.Errorf("a v1 issuer: %v", err)
 	}
 }

@@ -327,6 +327,8 @@ export function Service() {
               <dt className="text-muted">Issuer</dt><dd className="m-0 break-all font-mono">{i.issuer}</dd>
               <dt className="text-muted">Audience</dt><dd className="m-0 font-mono">{i.audience}</dd>
               {i.exchange && <><dt className="text-muted">Token exchange</dt><dd className="m-0 font-mono">client_auth: {i.exchange.client_auth}</dd></>}
+              {i.sessions && <><dt className="text-muted">Sessions audience</dt><dd className="m-0 break-all font-mono">{i.sessions.audience}</dd></>}
+              {i.sessions?.exchange && <><dt className="text-muted">Sessions exchange</dt><dd className="m-0 font-mono">client_auth: {i.sessions.exchange.client_auth}</dd></>}
             </dl>
           ))}
         </section>

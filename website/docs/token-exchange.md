@@ -46,7 +46,7 @@ Every way but `secret` needs no secret of the service's own (spec 006).
   for a grant made meanwhile, while its user's token lives (spec 017). A refusal for one audience
   (Keycloak's `access_denied` "Client not allowed to exchange", `invalid_request` "Requested audience not
   available") is a refusal of that secret: `403`.
-- **Readiness** has a check `exchange <issuer>` per issuer with a `client_auth` other than `secret`: it makes an
+- **Readiness** has a check `exchange <issuer>` (`sessions exchange <issuer>` for `sessions.exchange`) per issuer with a `client_auth` other than `secret`: it makes an
   assertion. A failure there is *degraded*, not unready: only what mints at that issuer depends on it - every
   `mint+exchange://` in a secret or a variable (since 0.5), and `token_exchange` secrets.
 
@@ -70,7 +70,9 @@ azure: {identity: managed}         # Container Apps; workload on AKS
   `on_behalf_of`: its token endpoint takes no scope.
 - **The secret's `audience`** is the downstream API's client id (a GUID): a v2 token's `aud` is always that, and
   `<audience>/.default` asks for it. An application ID URI works only for a v1 API, with a secret's own `scope`
-  naming the same URI. The service refuses a minted token whose `aud` is not the audience.
+  naming the same URI. The service refuses a minted token whose `aud` is not the audience; one trailing `/` is
+  ignored on both. Azure Storage's is `https://storage.azure.com`, with the scope
+  `https://storage.azure.com/.default`.
 - **Renewal**: under a delegation grant the refresh names the same scope again: an Entra refresh token covers
   every resource consented.
 - **Consent**: the service's app is granted the downstream API's delegated permission, with admin consent;
@@ -88,6 +90,58 @@ azure: {identity: managed}         # Container Apps; workload on AKS
   ServiceAccount's subject. The service then sends the pod's projected token itself: `client_auth: file`,
   `assertion_file` the path in `AZURE_FEDERATED_TOKEN_FILE`.
 - **Sovereign clouds** use another audience. This build sends the public cloud's.
+
+### Entra: a user's token brought by a server (`sessions`)
+
+On-Behalf-Of takes a token only from the application it was issued **for**. A server that acts for people (a query
+node) holds their tokens for its own API, which the service's app cannot exchange. `sessions` names that API as a
+second audience, with its own client (spec 050):
+
+```yaml
+issuers:
+  - issuer: https://login.microsoftonline.com/<tenant>/v2.0
+    audience: <the service's API client id>
+    service: {claim: <what marks an application's token>, client_claim: azp}   # see below
+    sessions:
+      audience: <the nodes' API client id>
+      exchange: {client_id: <the nodes' API client id>, client_auth: azure, grant: on_behalf_of}
+azure: {identity: workload}
+```
+
+- **The server** sends the user's token as it is, as the subject token of `POST /v1/delegations`, with its own token
+  for the service. The actor policy decides who may, as for any grant.
+- **What the grant mints** starts from that user's token, exchanged by `sessions.exchange`: at the grant, later while
+  the token lives, and at every renewal. A grant from a token of the service's own audience uses `exchange`. Neither
+  client ever stands in for the other.
+- **In Entra**: the nodes' app registration gets the federated credential of the kind *Managed identity* naming the
+  service's identity, and the downstream API's delegated permission with consent (the steps above, on that app).
+- **The `service` rule must tell applications from people in both audiences' tokens.** It is how a node is known as a
+  server (without it: `403 actor_not_allowed`), and how an application's token is refused as a subject token. An
+  application's token that carries no marker is taken for a person's, and reads what its roles are granted. In Entra
+  the marker `idtyp` is an optional claim, set per app registration: add it to the nodes' app as well as the
+  service's, and look at a real token of each before relying on it. A claim that people's tokens carry too (`azp`)
+  is no marker.
+- **Only a subject token**: as a bearer, a token of this audience is `401` on every route. Nothing is minted for this
+  audience, and a secret that names it is refused.
+- **What the service then holds**: a user's token for the nodes, sealed in the grant until it expires, sent only to
+  the issuer's token endpoint. Whoever controls the service could present it to a node.
+- **Roles come from that token**: people need their app roles on the nodes' API. A role of that API that is also an
+  administrator's in `policy.admins` makes its holder an administrator through a server, for the verbs its actor rule
+  passes on.
+- **Grant to roles and groups, not to a `subject:`**: Entra's `sub` differs per application, so a person through a
+  node and the same person logged in here are two subjects.
+- **Revoking a person's grants**: for the same reason `DELETE /v1/delegations` by that person, or by an administrator
+  with the subject of their direct login, does not reach the grants made through a node (`revoked: 0`). Take the
+  subject from the audit of the grant's exchange, or revoke by `actor`.
+- **Turning it on, and going back**: set `sessions` once every replica runs a version that has it. Before going back
+  to an older version, remove `sessions` and revoke the nodes' grants: the older version would exchange their tokens
+  with `exchange`, and keep the refusal in the grant.
+- **On Keycloak**, the client of `sessions.exchange` must not itself carry this service's audience (an audience mapper,
+  as the nodes' login client has): use a client of its own. Keycloak drops the narrowed audience at a refresh, the
+  renewed token is then for this service too, and it is refused: the mint at the grant works, and later reads answer
+  `503`, "the identity provider did not renew the token", with the reason in the log.
+- **Conditional Access** that asks for more than the user's login had is a refusal: a node cannot ask the user. (Not
+  checked live.)
 
 ### Entra with a certificate (`keyvault`)
 

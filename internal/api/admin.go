@@ -91,6 +91,11 @@ func (s *Server) admin(next http.HandlerFunc) http.HandlerFunc {
 
 // --- the service ---------------------------------------------------------------------------------------
 
+// exchangeEntry is one of the service's clients at an issuer, as an administrator reads it: never a secret.
+func exchangeEntry(ex *config.ExchangeClient) map[string]any {
+	return map[string]any{"client_id": ex.ClientID, "client_auth": ex.ClientAuth, "omit_client_id": ex.OmitClientID, "grant": ex.Grant}
+}
+
 func (s *Server) adminService(w http.ResponseWriter, r *http.Request) {
 	cfg := s.cfg
 	issuers := []map[string]any{}
@@ -100,7 +105,14 @@ func (s *Server) adminService(w http.ResponseWriter, r *http.Request) {
 			entry["client_id"] = is.ClientID
 		}
 		if ex := is.Exchange; ex != nil {
-			entry["exchange"] = map[string]any{"client_id": ex.ClientID, "client_auth": ex.ClientAuth, "omit_client_id": ex.OmitClientID, "grant": ex.Grant}
+			entry["exchange"] = exchangeEntry(ex)
+		}
+		if is.Sessions != nil { // spec 050
+			sessions := map[string]any{"audience": is.Sessions.Audience}
+			if ex := is.Sessions.Exchange; ex != nil {
+				sessions["exchange"] = exchangeEntry(ex)
+			}
+			entry["sessions"] = sessions
 		}
 		issuers = append(issuers, entry)
 	}
@@ -142,7 +154,7 @@ func (s *Server) adminService(w http.ResponseWriter, r *http.Request) {
 	}
 	slices.Sort(caps)
 	for _, is := range cfg.Issuers {
-		if is.Exchange != nil {
+		if is.Exchange != nil || (is.Sessions != nil && is.Sessions.Exchange != nil) {
 			caps = append(caps, "token_exchange")
 			break
 		}

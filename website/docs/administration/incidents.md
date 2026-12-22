@@ -18,7 +18,7 @@ shows the same.
 | `keys` | the KEK does not wrap and unwrap a throwaway key | [a KEK unreachable](#a-kek-unreachable) |
 | `keys.previous[i]` | a previous KEK, or the operation its root needs (Transit's `hmac`, Key Vault's `sign`) | its rights; or finish the [move](kek.md#moving-to-another-kek) |
 | `issuer <url>` | its discovery or signing keys never answered. Down after answering once: `degraded` | the IdP, the network, a private CA (`SSL_CERT_DIR`) |
-| `exchange <url>` | `degraded` only: the service cannot make its client assertion (none with `client_auth: secret`) | [the IdP's client](credentials.md#the-client-at-the-identity-provider-exchange) |
+| `exchange <url>`, `sessions exchange <url>` | `degraded` only: the service cannot make its client assertion (none with `client_auth: secret`) | [the IdP's client](credentials.md#the-client-at-the-identity-provider-exchange) |
 | `tls` | `degraded` only: a new certificate and key failed to load - the old pair still serves - or the certificate in service expired | the files `tls.cert` and `tls.key` name: a pair, in date ([Configuration](../configuration.md#listen-public_url-tls)) |
 
 A replica that does not start at all names the setting or the right in its log: a configuration error, a KEK or a

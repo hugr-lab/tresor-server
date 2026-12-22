@@ -142,7 +142,8 @@ func (s *Server) exchange(w http.ResponseWriter, r *http.Request) {
 		problem(w, http.StatusUnprocessableEntity, "invalid_secret", "an exchange is {subject_token, ttl?}")
 		return
 	}
-	user, err := s.verifier.Verify(r.Context(), body.SubjectToken)
+	// the user's token for this service, or - only here - for the servers that act for them (spec 050)
+	user, err := s.verifier.VerifySubject(r.Context(), body.SubjectToken)
 	if err != nil {
 		s.log.Warn("subject token refused", "actor", client, "reason", err.Error())
 		problem(w, http.StatusUnauthorized, "unauthenticated", "the subject token is missing, invalid or expired")

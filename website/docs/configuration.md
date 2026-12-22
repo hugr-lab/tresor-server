@@ -283,6 +283,17 @@ The service's client at the issuer, for tokens minted for callers (`mint+exchang
 | `grant` | `token_exchange` (default; RFC 8693: Keycloak, ZITADEL) or `on_behalf_of` (Entra). See [Token exchange](token-exchange.md#entra-on-behalf-of-a-federated-credential). |
 | `omit_client_id` | `file` only: leave `client_id` out of the request - Keycloak's federated client authentication refuses a `client_id` that is not the assertion's `sub`. `client_id` then names the client in the console only. |
 
+### `sessions` (per issuer)
+
+A second audience whose tokens are taken **only as a delegation's subject token** (spec 050): the API people present
+their tokens to, when a server that acts for them brings that token as it is. As a bearer such a token is `401` on
+every route. See [Token exchange](token-exchange.md#entra-a-users-token-brought-by-a-server-sessions).
+
+| Setting | |
+| --- | --- |
+| `sessions.audience` | Required: that API's audience, as its tokens' `aud` has it. Another than the `audience` of any issuer listed. |
+| `sessions.exchange` | The client that exchanges those tokens - that API's own - with the settings of [`exchange`](#exchange-per-issuer). Without it a grant is made from such a token, and nothing is minted under it. |
+
 **Roles from an object**: a `roles_claim` or `groups_claim` that is an object gives its keys (ZITADEL's
 `urn:zitadel:iam:org:project:roles`). An issuer whose claim points at an object used to get nothing, and now
 gets the keys: check the claim it names.

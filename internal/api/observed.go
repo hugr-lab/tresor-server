@@ -30,9 +30,9 @@ func WithIdentities(ids map[string]login.Identity) Option {
 	return func(s *Server) { s.identities = ids }
 }
 
-// WithExchangeAuth: how the service logs in at each issuer's token endpoint, by IssuerKey (spec 006); an
+// WithExchangeAuth: how the service logs in at each issuer's token endpoint, by issuer and client (spec 006); an
 // issuer not in it uses its client secret.
-func WithExchangeAuth(auth map[string]mint.ClientAuth) Option {
+func WithExchangeAuth(auth map[ExchangeKey]mint.ClientAuth) Option {
 	return func(s *Server) { s.exchangeAuth = auth }
 }
 

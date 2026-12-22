@@ -17,7 +17,7 @@ CREATE PERSISTENT SECRET crm IN corp (TYPE http, SCOPE 'https://crm.corp.example
 -- Azure Blob through the azure extension: the caller's own Entra token (an exchange, or On-Behalf-Of)
 CREATE PERSISTENT SECRET lake_blob IN corp (TYPE azure, PROVIDER access_token, ACCOUNT_NAME 'corplake',
   SCOPE 'az://corplake.blob.core.windows.net/',
-  ACCESS_TOKEN 'mint+exchange://https://storage.azure.com/?scope=https://storage.azure.com/.default');
+  ACCESS_TOKEN 'mint+exchange://https://storage.azure.com?scope=https://storage.azure.com/.default');
 
 -- a header made of a claim, inside a MAP
 CREATE PERSISTENT SECRET lake_api IN corp (TYPE http, SCOPE 'https://lake.corp.example',
