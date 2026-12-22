@@ -77,5 +77,9 @@ expired, a federated credential, the exchange permission) and the next read mint
   delegation grant) mints again. Not an operator's fault.
 - **A refusal for one secret** (`invalid_scope`, `invalid_target`, Keycloak's per-audience refusals): `403`, an
   administrator's fix in that secret or the IdP's client.
+- **A token for the wrong audience** ("the identity provider minted a token not meant for …", or "meant for this
+  service"): `403`; the token is dropped, never served. The IdP's configuration, an operator's fix: a client whose
+  tokens carry this service's audience, or an audience the IdP ignores. At a renewal nothing is kept in the grant: put
+  right, the next read renews. At a first mint under a grant the refusal is kept: a new session mints.
 - **Entra's `AADSTS65001`**: consent missing for the downstream API
   ([Token exchange](../token-exchange.md#entra-on-behalf-of-a-federated-credential)).

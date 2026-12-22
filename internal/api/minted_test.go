@@ -8,6 +8,8 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -371,5 +373,41 @@ func TestMintedUnderGrantWithoutRefresh(t *testing.T) {
 	}
 	if _, _, r := f.mintedMaterial(node, "Delegation", g); r.status != 200 {
 		t.Fatalf("the grant's token: %d %s", r.status, r.body)
+	}
+}
+
+// a renewal that gives a token for another audience, or for this service (spec 051): a lasting refusal with its reason,
+// not an outage. The token is never served, and the grant renews again once the identity provider is put right.
+func TestRenewedForTheWrongAudience(t *testing.T) {
+	for _, oneTime := range []bool{false, true} {
+		for reason, aud := range map[string][]string{
+			"a token meant for this service": {"duckdb-secrets", "echo-api"}, // as Keycloak: every audience of the client
+			"not meant for echo-api":         {"somewhere-else"},
+		} {
+			t.Run(fmt.Sprintf("%s, one-time refresh %v", reason, oneTime), func(t *testing.T) {
+				f := newFixture(t, "")
+				f.do("PUT", "/v1/secrets/echo", f.admin, mintedSecret)
+				f.do("PUT", "/v1/secrets/echo/grants/a", f.admin, `{"principal":"role:analysts","verbs":["use"]}`)
+				node := f.idp.Service(t, "duckdb-secrets", "node", "nodes")
+				g, r := f.grantFor(node, f.alice)
+				if g == "" {
+					t.Fatalf("a grant: %d %s", r.status, r.body)
+				}
+				f.idp.RefreshAudience, f.idp.OneTimeRefresh = aud, oneTime
+				f.srv.now = func() time.Time { return time.Now().Add(290 * time.Second) }
+				b, _ := f.replica(t)
+				b.srv.now = f.srv.now
+				for i, on := range []*fixture{f, f, b} { // again, and on another replica: the same answer
+					r := on.do("GET", "/v1/secrets/echo", node, "", "Delegation", g)
+					if r.status != http.StatusForbidden || r.problemType(t) != "mint_refused" || !strings.Contains(string(r.body), reason) {
+						t.Fatalf("read %d: %d %s", i, r.status, r.brief())
+					}
+				}
+				f.idp.RefreshAudience = nil
+				if bearer, _, r := b.mintedMaterial(node, "Delegation", g); bearer == "" || claimsOf(t, bearer)["aud"] != "echo-api" {
+					t.Fatalf("put right: %d %s", r.status, r.brief())
+				}
+			})
+		}
 	}
 }
