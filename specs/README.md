@@ -63,5 +63,5 @@ Research lives in the local, gitignored `design/` folder.
 | [047](047-create-prefill/spec.md) | a link to the console's create form fills in the type and the name (`?type=…&name=…`) | implemented |
 | [048](048-audit-lists/spec.md) | lists and whoami in the audit: the caller's principals, how many entries were served | implemented |
 | [049](049-images-on-tags/spec.md) | images from release tags and from manual runs (`:sha-<short>`, for tests); none from main, no `:edge` | implemented |
-| [050](050-sessions-audience/spec.md) | a user's own token, brought by a node: `sessions`, a second audience for a delegation's subject token, with its own exchange client (Entra) | accepted |
-| [051](051-renewed-token-refused/spec.md) | a renewed token for the wrong audience: `403 mint_refused` with the reason, not `503`; the grant renews once the IdP is put right | accepted |
+| [050](050-sessions-audience/spec.md) | a user's own token, brought by a node: `sessions`, a second audience for a delegation's subject token, with its own exchange client (Entra) | implemented |
+| [051](051-renewed-token-refused/spec.md) | a renewed token for the wrong audience: `403 mint_refused` with the reason, not `503`; the grant renews once the IdP is put right | implemented |

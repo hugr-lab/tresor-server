@@ -348,6 +348,29 @@ Nothing else: no migration of the Kubernetes store, no CRD changed, no setting r
 - **Versions.** tresor's conformance suite runs at tresor `55300ea`, as in 0.11.0. The recipes' defaults are
   v0.11.1.
 
+### Upgrading to 0.11.2 (specs 050, 051)
+
+- **Nothing to migrate.** No migration, no CRD change, no setting renamed. Without `sessions` every 0.11.1 setting
+  keeps its meaning.
+- **New, optional: `issuers[].sessions`** (spec 050): a second audience, that of the servers' own API, taken only as
+  the subject token of a delegation, with its own exchange client. On Entra a server cannot exchange a user's token
+  for one this service exchanges again; with `sessions` it brings the user's token as it is
+  ([Token exchange](../token-exchange.md#entra-a-users-token-brought-by-a-server-sessions)). A server that runs tresor
+  needs `EXCHANGE 'none'` (tresor's specs/063, after 0.3.1).
+  - **Set it once every replica runs 0.11.2.** An older version does not know the setting.
+  - **The `service` rule must tell applications from people** in that audience's tokens too: in Entra add the
+    optional claim `idtyp` to the servers' app registration as well as the service's.
+- **A minted token's audience** is compared with one trailing `/` ignored: `https://storage.azure.com/` asked,
+  `https://storage.azure.com` minted. A secret or a generator that names this service's own audience with a `/` more
+  or less is refused now.
+- **A renewed token for the wrong audience is `403 mint_refused`** with the reason; it was `503` (spec 051). It is
+  the identity provider's configuration ([Incidents](incidents.md#minted-tokens-refused)); an alert on `503` no longer
+  sees it.
+- **Going back to 0.11.1**: first remove `sessions` and revoke the grants made through those servers. The older
+  version would exchange their tokens with the wrong client, and keep the refusal in the grant.
+- **Versions.** tresor's conformance suite runs at tresor `823ef84` (its main after specs/063). The recipes' defaults
+  are v0.11.2.
+
 ## Check
 
 - Every replica ready, on the new version: the console's Service screen names it.
