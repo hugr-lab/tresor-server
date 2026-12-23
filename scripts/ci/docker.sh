@@ -14,9 +14,18 @@ cleanup() {
 }
 trap cleanup EXIT
 # up: compose up, quiet unless it fails; then what compose said and the containers' state, not their logs.
+# A host port in use (seen on CI's runners with 443, holder unknown) is tried three times, and who holds it is shown.
 up() {
-	local out
-	out="$(docker compose "$@" up -d 2>&1)" && return
+	local out try port
+	for try in 1 2 3; do
+		out="$(docker compose "$@" up -d 2>&1)" && return
+		grep -q "address already in use" <<<"$out" || break
+		for port in $(grep -oE 'host port (for )?[0-9.]+:[0-9]+' <<<"$out" | grep -oE '[0-9]+$' | sort -u); do
+			echo "docker: port $port is in use (try $try of 3), its sockets:"
+			sudo -n ss -Htanp "sport = :$port" || true
+		done
+		[ "$try" = 3 ] || sleep 5
+	done
 	echo "docker: compose up failed"
 	printf '%s\n' "$out" | tail -40
 	docker compose "$@" ps -a || true
