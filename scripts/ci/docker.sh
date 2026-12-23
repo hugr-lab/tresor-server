@@ -13,9 +13,18 @@ cleanup() {
 	rm -rf host/secrets host/server.yaml
 }
 trap cleanup EXIT
+# up: compose up, quiet unless it fails; then what compose said and the containers' state, not their logs.
+up() {
+	local out
+	out="$(docker compose "$@" up -d 2>&1)" && return
+	echo "docker: compose up failed"
+	printf '%s\n' "$out" | tail -40
+	docker compose "$@" ps -a || true
+	exit 1
+}
 
 echo "docker: the try-it stand"
-docker compose up -d >/dev/null 2>&1
+up
 for _ in $(seq 90); do curl -sf http://127.0.0.1:8443/readyz >/dev/null && break; sleep 2; done
 curl -sf http://127.0.0.1:8443/readyz >/dev/null || { docker compose logs --tail 30; exit 1; }
 docker compose --profile seed up seed 2>&1 | grep "seed: PUT" | grep -v " 20[01]$" && { echo "docker: the seed failed"; exit 1; }
@@ -36,7 +45,7 @@ echo "docker: the one-host recipe (localhost)"
 mkdir -m 700 -p host/secrets
 openssl rand -base64 32 >host/secrets/kek && chmod 644 host/secrets/kek
 sed 's#https://secrets.example.com#https://localhost#' host/server.example.yaml >host/server.yaml
-TRESOR_DOMAIN=localhost docker compose -f compose.host.yaml up -d >/dev/null 2>&1
+TRESOR_DOMAIN=localhost up -f compose.host.yaml
 for _ in $(seq 60); do curl -sfk https://localhost/healthz >/dev/null && break; sleep 2; done
 curl -sfk https://localhost/.well-known/duckdb-secrets | python3 -c '
 import json,sys; d=json.load(sys.stdin); assert d["api"] == "https://localhost", d["api"]' ||
