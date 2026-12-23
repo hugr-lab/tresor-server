@@ -356,7 +356,7 @@ Nothing else: no migration of the Kubernetes store, no CRD changed, no setting r
   the subject token of a delegation, with its own exchange client. On Entra a server cannot exchange a user's token
   for one this service exchanges again; with `sessions` it brings the user's token as it is
   ([Token exchange](../token-exchange.md#entra-a-users-token-brought-by-a-server-sessions)). A server that runs tresor
-  needs `EXCHANGE 'none'` (tresor's specs/063, after 0.3.1).
+  needs `EXCHANGE 'none'` (tresor 0.3.2 or later).
   - **Set it once every replica runs 0.11.2.** An older version does not know the setting.
   - **The `service` rule must tell applications from people** in that audience's tokens too: in Entra add the
     optional claim `idtyp` to the servers' app registration as well as the service's.
